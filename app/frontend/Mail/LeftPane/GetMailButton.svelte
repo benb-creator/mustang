@@ -28,6 +28,7 @@
   import LoginIcon from "lucide-svelte/icons/key-round";
   import ErrorIcon from "lucide-svelte/icons/server-crash";
   import { showError } from "../../Util/error";
+  import { diag, diagError, diagHash } from "../../../logic/util/diagLog"; // DIAGNOSTIC BUILD ONLY
   import { sleep } from "../../../logic/util/util";
   import { t } from "../../../l10n/l10n";
 
@@ -50,6 +51,9 @@
         return;
       }
       let account = folder.account;
+      if (account.protocol == "ews") { // DIAGNOSTIC BUILD ONLY
+        diag("ui.getMail", { acct: diagHash(account.id), folder: diagHash(folder.id), isLoggedIn: account.isLoggedIn });
+      }
       if (!account.isLoggedIn) {
         status = Status.Login;
         await account.loginAndStartup(true);
@@ -57,9 +61,15 @@
       status = Status.Fetching;
       await folder.getNewMessages();
       status = folder.countNewArrived ? Status.New : Status.Done;
+      if (account.protocol == "ews") { // DIAGNOSTIC BUILD ONLY
+        diag("ui.getMail.done", { acct: diagHash(account.id), folder: diagHash(folder.id), newArrived: folder.countNewArrived });
+      }
       await sleep(2);
       status = Status.Waiting;
     } catch (ex) {
+      if (folder.account.protocol == "ews") { // DIAGNOSTIC BUILD ONLY
+        diag("ui.getMail.error", { acct: diagHash(folder.account.id), ...diagError(ex) });
+      }
       showError(ex);
       status = Status.Error;
       await sleep(2);

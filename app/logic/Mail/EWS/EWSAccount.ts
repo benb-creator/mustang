@@ -35,6 +35,7 @@ import { RunOnce } from "../../util/flow/RunOnce";
 import { Lock } from "../../util/flow/Lock";
 import { notifyChangedProperty } from "../../util/Observable";
 import { isNetworkError } from "../../util/netUtil";
+import { diag, diagError, diagHash, diagRequestName } from "../../util/diagLog";
 import { logErrorToServer } from "../../util/error";
 import { sanitize } from "../../../../lib/util/sanitizeDatatypes";
 import { assert, ensureArray, sleep, NotReached, NotSupported, type Json } from "../../util/util";
@@ -137,7 +138,13 @@ export class EWSAccount extends ExchangeMailAccount implements EWSSubscribable {
     }
   }
 
+  /** DIAGNOSTIC BUILD ONLY */
+  get diagID(): string {
+    return diagHash(this.id);
+  }
+
   async login(interactive: boolean): Promise<void> {
+    diag("ews.login", { acct: this.diagID, interactive, shared: !!this.mainAccount, hasLoggedIn: this.hasLoggedIn });
     await this.loginRunOnce.runOnce(async () => {
       if (this.mainAccount) {
         await this.mainAccount.login(interactive);
@@ -152,9 +159,16 @@ export class EWSAccount extends ExchangeMailAccount implements EWSSubscribable {
   }
 
   async syncOnStartup() {
+    diag("ews.startup", { acct: this.diagID, alreadyRunning: !!this.startupRunOnce.running, subscription: diagHash(this.subscriptionID) });
     await this.startupRunOnce.runOnce(async () => {
       try {
-        await super.syncOnStartup();
+        try { // DIAGNOSTIC BUILD ONLY
+          await super.syncOnStartup();
+        } catch (ex) {
+          diag("ews.startup.syncFailed", { acct: this.diagID, willSubscribe: false, ...diagError(ex) });
+          throw ex;
+        }
+        diag("ews.startup.synced", { acct: this.diagID });
         if (this.isDependentAccount) {
           await (this.mainAccount as EWSAccount).subscribeToNotificationsForSubaccount(this);
           return;
@@ -174,6 +188,7 @@ export class EWSAccount extends ExchangeMailAccount implements EWSSubscribable {
   }
 
   async disconnect(): Promise<void> {
+    diag("ews.disconnect", { acct: this.diagID, shared: !!this.mainAccount });
     this.hasLoggedIn = false;
     this.notifyObserversOfSubaccounts();
     if (this.mainAccount) {
@@ -400,6 +415,7 @@ export class EWSAccount extends ExchangeMailAccount implements EWSSubscribable {
     if (this.mainAccount) {
       return await (this.mainAccount as EWSAccount).callEWS(aRequest, purpose, options);
     }
+    let callTime = Date.now(); // DIAGNOSTIC BUILD ONLY
     await this.throttle.throttle();
 
     if (this.oAuth2 && !this.oAuth2.isLoggedIn) {
@@ -408,11 +424,18 @@ export class EWSAccount extends ExchangeMailAccount implements EWSSubscribable {
 
     let startTime = Date.now();
     let lock = await this.semaphores.get(purpose).lock();
+    let lockTime = Date.now(); // DIAGNOSTIC BUILD ONLY
     let response: any;
     try {
       response = this.authMethod == AuthMethod.NTLM
         ? await this.ntlm.request(this.request2XML(aRequest), { headers: { 'Content-Type': kXMLContentType }, purpose })
         : await fetch(this.url, this.createRequestOptions({ body: this.request2XML(aRequest) }));
+      diag("ews.call", { acct: this.diagID, req: diagRequestName(aRequest), purpose, status: response.status,
+        throttleMs: startTime - callTime, lockWaitMs: lockTime - startTime, ms: Date.now() - lockTime });
+    } catch (ex) {
+      diag("ews.call", { acct: this.diagID, req: diagRequestName(aRequest), purpose,
+        throttleMs: startTime - callTime, lockWaitMs: lockTime - startTime, ms: Date.now() - lockTime, ...diagError(ex) });
+      throw ex;
     } finally {
       lock.release();
 
@@ -432,6 +455,7 @@ export class EWSAccount extends ExchangeMailAccount implements EWSSubscribable {
         response.responseXML = this.parseXML(response.responseText);
         return this.checkResponse(response, aRequest);
       } catch (ex) {
+        diag("ews.call.ewsError", { acct: this.diagID, req: diagRequestName(aRequest), ...diagError(ex) }); // DIAGNOSTIC BUILD ONLY
         if (this.isThrottleError(ex)) {
           return await this.callEWS(aRequest, purpose);
         } else {
@@ -486,7 +510,11 @@ export class EWSAccount extends ExchangeMailAccount implements EWSSubscribable {
     let signal = abort.signal;
     // Exchange sends a heartbeat every 45 seconds. Without it, the connection is dead, e.g. after a VPN drop,
     // which doesn't always end the stream, or the stream below ended right away.
+    let stream = diagHash(username); // DIAGNOSTIC BUILD ONLY
+    let attempt = 0; // DIAGNOSTIC BUILD ONLY
+    diag("ews.stream.begin", { acct: this.diagID, stream });
     let watchdog = new Timeout(2 * 45, () => {
+      diag("ews.stream.watchdog", { acct: this.diagID, stream, aborted: signal.aborted, willRestart: !signal.aborted }); // DIAGNOSTIC BUILD ONLY
       if (!signal.aborted) { // not replaced by a newer stream, nor unsubscribed
         this.streamNotifications(username)
           .catch(this.errorCallback);
@@ -495,6 +523,7 @@ export class EWSAccount extends ExchangeMailAccount implements EWSSubscribable {
     do {
       try {
         lastAttempt = Date.now();
+        diag("ews.stream.attempt", { acct: this.diagID, stream, attempt: ++attempt }); // DIAGNOSTIC BUILD ONLY
         if (this.oAuth2 && !this.oAuth2.isLoggedIn) {
           await this.oAuth2.login(false); // e.g. the access token expired while the computer slept
         }
@@ -502,6 +531,7 @@ export class EWSAccount extends ExchangeMailAccount implements EWSSubscribable {
         let body = this.request2XML(request);
         let data = "";
         const processChunk = async (chunk: string) => {
+          diag("ews.stream.chunk", { acct: this.diagID, stream, chars: chunk.length, buffered: data.length, aborted: signal.aborted }); // DIAGNOSTIC BUILD ONLY
           watchdog.fulfilled(); // processing the notifications may take longer
           data += chunk;
           while (data.includes(endEnvelope)) {
@@ -511,13 +541,28 @@ export class EWSAccount extends ExchangeMailAccount implements EWSSubscribable {
             try {
               let document = this.parseXML(chunk);
               if (!document) {
+                diag("ews.stream.unparsable", { acct: this.diagID, stream, chars: chunk.length }); // DIAGNOSTIC BUILD ONLY
                 continue;
               }
               let messages = document.querySelector("ResponseMessages");
               if (!messages) {
+                diag("ews.stream.noResponseMessages", { acct: this.diagID, stream, chars: chunk.length }); // DIAGNOSTIC BUILD ONLY
                 continue;
               }
               let message = Object.values(XML2JSON(messages))[0];
+              // DIAGNOSTIC BUILD ONLY
+              let events: Record<string, number> = {};
+              let notifications = ensureArray(message.Notifications?.Notification);
+              for (let notification of notifications) {
+                for (let key in notification) {
+                  if (key.endsWith("Event")) {
+                    events[key] = (events[key] ?? 0) + ensureArray(notification[key]).length;
+                  }
+                }
+              }
+              diag("ews.stream.message", { acct: this.diagID, stream, responseClass: message.ResponseClass,
+                responseCode: message.ResponseCode, connectionStatus: message.ConnectionStatus,
+                notifications: notifications.length, events, aborted: signal.aborted });
               if (message.ResponseClass == "Error") {
                 throw new EWSItemError(message, request);
               }
@@ -526,6 +571,10 @@ export class EWSAccount extends ExchangeMailAccount implements EWSSubscribable {
               }
               await responseCallback(message);
             } catch (ex) {
+              diag("ews.stream.messageError", { acct: this.diagID, stream, aborted: signal.aborted, ...diagError(ex),
+                action: signal.aborted ? "ignore, aborted"
+                  : ex.type == "ErrorSubscriptionNotFound" || ex.type == "ErrorMissedNotificationEvents" ? "resubscribe"
+                  : ex instanceof EWSItemError ? "stop processing this chunk, no watchdog restart" : "continue" }); // DIAGNOSTIC BUILD ONLY
               if (signal.aborted) {
                 continue; // Server errors on cancel
               }
@@ -547,6 +596,7 @@ export class EWSAccount extends ExchangeMailAccount implements EWSSubscribable {
           // The stream runs for up to 29 minutes, so give it its own
           // TCP connection, outside of the pool.
           let conn = this.ntlm.newDedicatedConnection(username);
+          diag("ews.stream.request", { acct: this.diagID, stream, ntlmConn: (conn as any).id, aborted: signal.aborted }); // DIAGNOSTIC BUILD ONLY
           let onAbort = () => conn.close(); // the only way to abort the stream
           signal.addEventListener("abort", onAbort);
           try {
@@ -558,10 +608,14 @@ export class EWSAccount extends ExchangeMailAccount implements EWSSubscribable {
             conn.close();
           }
         } else {
+          diag("ews.stream.request", { acct: this.diagID, stream, fetch: true }); // DIAGNOSTIC BUILD ONLY
           response = await fetch(this.url, this.createRequestOptions({ body, signal }));
         }
+        diag("ews.stream.response", { acct: this.diagID, stream, status: response.status, ok: response.ok,
+          ms: Date.now() - lastAttempt, aborted: signal.aborted }); // DIAGNOSTIC BUILD ONLY
         if (!response.ok) {
           console.error(`callStream failed with HTTP ${response.status} ${response.statusText}`);
+          diag("ews.stream.exit", { acct: this.diagID, stream, reason: "HTTP status, waiting for the watchdog", status: response.status }); // DIAGNOSTIC BUILD ONLY
           return;
         }
         if (response.body) { // `fetch()`. The NTLM path streamed via `processChunk` above.
@@ -573,9 +627,12 @@ export class EWSAccount extends ExchangeMailAccount implements EWSSubscribable {
         if (signal.aborted) {
           // Log only for development purposes.
           console.log(signal.reason);
+          diag("ews.stream.exit", { acct: this.diagID, stream, reason: "aborted", why: String(signal.reason), ...diagError(ex) }); // DIAGNOSTIC BUILD ONLY
           break;
         }
         if (isNetworkError(ex) || ex?.message == "terminated") { // `fetch()` says "terminated"
+          diag("ews.stream.networkError", { acct: this.diagID, stream, ms: Date.now() - lastAttempt,
+            willSleep: Date.now() - lastAttempt < kRetrySeconds * 1000, ...diagError(ex) }); // DIAGNOSTIC BUILD ONLY
           // Connection broke down, which is normal after a while.
           // Loop and re-open the connection.
           watchdog.restart(); // e.g. it failed while we processed a chunk, which pauses the watchdog
@@ -584,15 +641,22 @@ export class EWSAccount extends ExchangeMailAccount implements EWSSubscribable {
           }
           continue;
         }
+        diag("ews.stream.exit", { acct: this.diagID, stream, reason: "error, stream stops for good", ...diagError(ex) }); // DIAGNOSTIC BUILD ONLY
         this.errorCallback(ex);
         watchdog.fulfilled();
         break;
+      }
+      if (!signal.aborted && Date.now() - lastAttempt < kRetrySeconds * 1000) { // DIAGNOSTIC BUILD ONLY
+        diag("ews.stream.exit", { acct: this.diagID, stream, reason: "ended within 10 s, waiting for the watchdog", ms: Date.now() - lastAttempt });
+      } else if (!signal.aborted) {
+        diag("ews.stream.ended", { acct: this.diagID, stream, ms: Date.now() - lastAttempt, willReconnect: true });
       }
     } while (!signal.aborted && Date.now() - lastAttempt >= kRetrySeconds * 1000) // quit when the stream ended sooner. The watchdog tries again later.
   }
 
   /** The server lost our subscription. Get a new one, which restarts the stream. */
   protected async resubscribeNotifications(username: string) {
+    diag("ews.resubscribe", { acct: this.diagID, stream: diagHash(username), main: username == this.username }); // DIAGNOSTIC BUILD ONLY
     if (username == this.username) {
       await this.subscribeToNotifications(true);
       // The new subscription doesn't know what happened before, e.g. mail that arrived while the computer slept
@@ -606,6 +670,7 @@ export class EWSAccount extends ExchangeMailAccount implements EWSSubscribable {
   }
 
   async unsubscribeAllSubscriptions() {
+    diag("ews.unsubscribeAll", { acct: this.diagID, streams: Object.keys(this.notificationAbort).map(diagHash) }); // DIAGNOSTIC BUILD ONLY
     for (let emailAddress in this.notificationAbort) {
       this.notificationAbort[emailAddress].abort("Disconnect requested");
     }
@@ -630,6 +695,7 @@ export class EWSAccount extends ExchangeMailAccount implements EWSSubscribable {
   }
 
   async unsubscribeNotifications(account: EWSSubscribable) {
+    diag("ews.unsubscribe", { acct: this.diagID, sub: diagHash(account.subscriptionID), stream: diagHash(account.username) }); // DIAGNOSTIC BUILD ONLY
     if (!account.subscriptionID) {
       return;
     }
@@ -652,9 +718,11 @@ export class EWSAccount extends ExchangeMailAccount implements EWSSubscribable {
   /** @param renew The server lost our subscription. Until we have a new one, we keep the lost one,
    *   so that a restarted stream finds out again, and we try again. */
   async subscribeToNotifications(renew = false) {
+    diag("ews.subscribe", { acct: this.diagID, renew, existing: diagHash(this.subscriptionID) }); // DIAGNOSTIC BUILD ONLY
     let lock = await this.subscribeLock.lock();
     try {
       if (this.subscriptionID && !renew) {
+        diag("ews.subscribe.reuse", { acct: this.diagID, sub: diagHash(this.subscriptionID) }); // DIAGNOSTIC BUILD ONLY
         console.warn("EWS: Trying to re-subscribe");
         // E.g. re-login after connection loss. The subscription is still ours,
         // but the stream that carries it died with the connection.
@@ -678,8 +746,15 @@ export class EWSAccount extends ExchangeMailAccount implements EWSSubscribable {
           },
         },
       };
-      let response = await this.callEWS(subscribe);
+      let response: any;
+      try { // DIAGNOSTIC BUILD ONLY
+        response = await this.callEWS(subscribe);
+      } catch (ex) {
+        diag("ews.subscribe.error", { acct: this.diagID, ...diagError(ex) });
+        throw ex;
+      }
       this.subscriptionID = sanitize.nonemptystring(response.SubscriptionId);
+      diag("ews.subscribe.done", { acct: this.diagID, sub: diagHash(this.subscriptionID) }); // DIAGNOSTIC BUILD ONLY
       await this.streamNotifications(this.username);
     } finally {
       lock.release();
@@ -688,6 +763,7 @@ export class EWSAccount extends ExchangeMailAccount implements EWSSubscribable {
 
   /** @param renew @see `subscribeToNotifications()` */
   async subscribeToNotificationsForSubaccount(account: EWSSubscribable, renew = false) {
+    diag("ews.subscribeShared", { acct: this.diagID, shared: diagHash((account as any).id), renew, existing: diagHash(account.subscriptionID) }); // DIAGNOSTIC BUILD ONLY
     let lock = await this.subscribeLock.lock();
     try {
       if (account.subscriptionID && !renew) {
@@ -717,8 +793,15 @@ export class EWSAccount extends ExchangeMailAccount implements EWSSubscribable {
           },
         },
       };
-      let response = await this.callEWS(subscribe);
+      let response: any;
+      try { // DIAGNOSTIC BUILD ONLY
+        response = await this.callEWS(subscribe);
+      } catch (ex) {
+        diag("ews.subscribeShared.error", { acct: this.diagID, shared: diagHash((account as any).id), ...diagError(ex) });
+        throw ex;
+      }
       account.subscriptionID = sanitize.nonemptystring(response.SubscriptionId);
+      diag("ews.subscribeShared.done", { acct: this.diagID, shared: diagHash((account as any).id), sub: diagHash(account.subscriptionID) }); // DIAGNOSTIC BUILD ONLY
       await this.streamNotifications(account.username);
     } finally {
       lock.release();
@@ -737,6 +820,7 @@ export class EWSAccount extends ExchangeMailAccount implements EWSSubscribable {
     let subscriptions = username == this.username
       ? [this.subscriptionID]
       : this.subscribedAccounts(username).map(account => account.subscriptionID);
+    diag("ews.stream.start", { acct: this.diagID, stream: diagHash(username), subs: subscriptions.map(diagHash) }); // DIAGNOSTIC BUILD ONLY
     if (!subscriptions.length) {
       return;
     }
@@ -810,6 +894,7 @@ export class EWSAccount extends ExchangeMailAccount implements EWSSubscribable {
     for (let newMailEvent of ensureArray(notification.NewMailEvent)) {
       folderIDs.add(newMailEvent.ParentFolderId.Id);
     }
+    diag("ews.event", { acct: this.diagID, hierarchyChanged, folders: [...folderIDs].map(diagHash) }); // DIAGNOSTIC BUILD ONLY
     if (hierarchyChanged) {
       try {
         await this.listFolders();
@@ -831,7 +916,10 @@ export class EWSAccount extends ExchangeMailAccount implements EWSSubscribable {
           mailFolder = sharedAccount?.folderMap.get(id);
         }
         if (mailFolder) {
+          let startTime = Date.now(); // DIAGNOSTIC BUILD ONLY
           let newMsgs = await mailFolder.updateChangedMessages();
+          diag("ews.event.mailFolder", { acct: this.diagID, folder: diagHash(id), special: mailFolder.specialFolder,
+            shared: mailFolder.account != this, newMsgs: newMsgs.length, ms: Date.now() - startTime }); // DIAGNOSTIC BUILD ONLY
           mailFolder.downloadMessages(newMsgs)
             .catch(this.errorCallback);
           continue;
@@ -850,7 +938,9 @@ export class EWSAccount extends ExchangeMailAccount implements EWSSubscribable {
           await calendar.listEvents();
           continue;
         }
+        diag("ews.event.unknownFolder", { acct: this.diagID, folder: diagHash(id), addressbook: !!addressbook, calendar: !!calendar }); // DIAGNOSTIC BUILD ONLY
       } catch (ex) {
+        diag("ews.event.error", { acct: this.diagID, folder: diagHash(folderID), ...diagError(ex) }); // DIAGNOSTIC BUILD ONLY
         this.errorCallback(ex);
       }
     }

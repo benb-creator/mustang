@@ -18,6 +18,7 @@ import { isTransientError, retryOnTransientError } from './util/netUtil';
 import { catchErrors, logErrorToServer, showError } from './util/error';
 import { assert, sleep } from './util/util';
 import { k1MinuteMS } from './util/date';
+import { diag, diagError, diagHash } from './util/diagLog';
 
 // Set before anything reads it. Not in `app.ts` to break import cycle.
 appGlobal.me = new Person();
@@ -102,12 +103,25 @@ export function loginOnStartup(startupErrorCallback: (ex: Error) => void): void 
     account.errorCallback = (ex) => backgroundErrorInAccount(ex, account);
   }
   for (let account of allAccounts) {
+    if (account.protocol == "ews") { // DIAGNOSTIC BUILD ONLY
+      diag("acct.info", { acct: diagHash(account.id), shared: account.isDependentAccount,
+        auth: account.authMethod, host: hostOf(account.url), loginOnStartup: account.loginOnStartup,
+        chromiumNTLM: (account as any).useChromiumNTLM });
+    }
     (async () => {
       await account.readFromDB();
       if (account.loginOnStartup && !account.isDependentAccount) {
         await account.loginAndStartup(false);
+        if (account.protocol == "ews") { // DIAGNOSTIC BUILD ONLY
+          diag("acct.startup.done", { acct: diagHash(account.id) });
+        }
       }
-    })().catch(errorWithAccountName(account, startupErrorCallback));
+    })().catch(ex => {
+      if (account.protocol == "ews") { // DIAGNOSTIC BUILD ONLY
+        diag("acct.startup.error", { acct: diagHash(account.id), ...diagError(ex) });
+      }
+      errorWithAccountName(account, startupErrorCallback)(ex);
+    });
   }
 
   checkWakeUp();
@@ -119,8 +133,10 @@ export function checkWakeUp(): void {
   let wasSleeping = false;
   let computerOn = getComputerOn();
   computerOn.subscribe(() => catchErrors(async () => {
+    diag("wake.computerOn", { isSleeping: computerOn.isSleeping, wasSleeping, online: navigator.onLine }); // DIAGNOSTIC BUILD ONLY
     await sleep(1);
     if (wasSleeping && !computerOn.isSleeping && navigator.onLine) {
+      diag("wake.checkAccounts", { trigger: "wake" }); // DIAGNOSTIC BUILD ONLY
       checkAccounts();
     }
     // If the network is still down here, the `online` event below follows
@@ -128,6 +144,19 @@ export function checkWakeUp(): void {
   }));
   window.addEventListener("online", checkAccounts); // network is back up
   setInterval(loginUnreachableAccounts, 5 * k1MinuteMS);
+  // DIAGNOSTIC BUILD ONLY
+  window.addEventListener("online", () => diag("net.online"));
+  window.addEventListener("offline", () => diag("net.offline"));
+  setInterval(() => diag("tick", { online: navigator.onLine }), 30 * 1000); // a gap shows when the computer slept
+}
+
+/** DIAGNOSTIC BUILD ONLY */
+function hostOf(url: string): string | null {
+  try {
+    return new URL(url).host;
+  } catch (ex) {
+    return null;
+  }
 }
 
 /** There is no `online` event when the network was up, but DNS, VPN or the server were not yet */
@@ -135,6 +164,9 @@ function loginUnreachableAccounts(): void {
   for (let account of getAllAccounts()) {
     if (!account.isLoggedIn && account.loginOnStartup && !account.isDependentAccount &&
         isTransientError(account.errors.last)) { // not e.g. a wrong password
+      if (account.protocol == "ews") { // DIAGNOSTIC BUILD ONLY
+        diag("acct.loginUnreachable", { acct: diagHash(account.id) });
+      }
       account.loginAndStartup(false)
         .catch(account.errorCallback);
     }
@@ -143,6 +175,14 @@ function loginUnreachableAccounts(): void {
 
 /** On wake up */
 function checkAccounts(): void {
+  // DIAGNOSTIC BUILD ONLY
+  for (let account of getAllAccounts()) {
+    if (account.protocol == "ews") {
+      diag("wake.account", { acct: diagHash(account.id), isLoggedIn: account.isLoggedIn,
+        shared: account.isDependentAccount, online: navigator.onLine,
+        action: account.isLoggedIn ? "inbox.getNewMessages" : account.loginOnStartup && !account.isDependentAccount ? "loginAndStartup" : "none" });
+    }
+  }
   for (let account of getAllAccounts()) {
     if (!account.isLoggedIn && account.loginOnStartup && !account.isDependentAccount) {
       // VPN tunnel needs several seconds after the computer network woke up

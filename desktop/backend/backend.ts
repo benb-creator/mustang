@@ -1,5 +1,6 @@
 import { HTTPServer } from './HTTPServer';
 import { HTTPConnection, type HTTPConnectionOptions } from './HTTPConnection';
+import { diagLog, diagLogFromWindow, logProxy, logRoute, networkInterfaces, watchNetworkInterfaces } from './diagLog';
 import { NetSession } from './NetSession';
 import JPCWebSocket from '../../lib/jpc-ws';
 import * as OWA from './owa';
@@ -34,6 +35,11 @@ const { autoUpdater } = electronUpdater;
 let jpc: JPCWebSocket | null = null;
 
 export async function startupBackend(jpcSecret: string) {
+  // DIAGNOSTIC BUILD ONLY
+  diagLog("diag.start", { version: app.getVersion(), platform: process.platform, arch: process.arch,
+    osRelease: os.release(), utcOffsetMinutes: -new Date().getTimezoneOffset() });
+  HTTPConnection.diag = { log: diagLog, proxy: logProxy, route: logRoute };
+  watchNetworkInterfaces();
   let appGlobal = await createSharedAppObject();
   jpc = new JPCWebSocket(appGlobal);
   await jpc.listen(jpcSecret, production ? 5455 : 5453, false);
@@ -102,6 +108,7 @@ async function createSharedAppObject() {
     newAdmZIP,
     newHTTPServer,
     newHTTPConnection,
+    diagLogFromWindow, // DIAGNOSTIC BUILD ONLY
     newNetSession,
     newTCPSocket,
     startTLS,
@@ -541,11 +548,18 @@ export class DesktopComputerOn extends Observable {
   isSleeping = false;
 
   start(): void {
-    powerMonitor.on("suspend", () => this.isSleeping = true);
+    powerMonitor.on("suspend", () => {
+      diagLog("power.suspend"); // DIAGNOSTIC BUILD ONLY
+      this.isSleeping = true;
+    });
     powerMonitor.on("resume", () => {
+      diagLog("power.resume", networkInterfaces()); // DIAGNOSTIC BUILD ONLY
       closeIdleHTTPConnections();
       this.isSleeping = false;
     });
+    // DIAGNOSTIC BUILD ONLY
+    powerMonitor.on("lock-screen", () => diagLog("power.lockScreen"));
+    powerMonitor.on("unlock-screen", () => diagLog("power.unlockScreen"));
   }
 }
 const computerOn = new DesktopComputerOn();

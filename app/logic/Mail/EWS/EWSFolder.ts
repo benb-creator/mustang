@@ -13,6 +13,7 @@ import { CreateMIME } from "../SMTP/CreateMIME";
 import { PromiseAllDone } from "../../util/flow/PromiseAllDone";
 import type { PersonUID } from "../../Abstract/PersonUID";
 import { sanitize } from "../../../../lib/util/sanitizeDatatypes";
+import { diag, diagError, diagHash } from "../../util/diagLog";
 import { ensureArray } from "../../util/util";
 import { base64ToUint8Array, blobToBase64 } from "../../util/blob";
 import { ArrayColl, type Collection } from "svelte-collections";
@@ -63,7 +64,9 @@ export class EWSFolder extends ExchangeFolder {
    * Assumes previously known messages have already been loaded from the DB.
    * @returns the new messages (not yet downloaded) */
   async updateChangedMessages(): Promise<ArrayColl<EWSEMail>> {
+    let callTime = Date.now(); // DIAGNOSTIC BUILD ONLY
     let lock = await this.listMessagesLock.lock();
+    let lockTime = Date.now(); // DIAGNOSTIC BUILD ONLY
     try {
       let isNewMail = !!this.syncState; // no sync state returns the entire folder
       let sync = {
@@ -128,7 +131,13 @@ export class EWSFolder extends ExchangeFolder {
         this.syncState = sync.m$SyncFolderItems.m$SyncState = sanitize.nonemptystring(result.SyncState);
         await this.storage.saveFolder(this);
       }
+      diag("folder.sync", { acct: diagHash(this.account.id), folder: diagHash(this.id), special: this.specialFolder,
+        isNewMail, newMsgs: newMsgs.length, lockWaitMs: lockTime - callTime, ms: Date.now() - lockTime }); // DIAGNOSTIC BUILD ONLY
       return newMsgs;
+    } catch (ex) {
+      diag("folder.sync", { acct: diagHash(this.account.id), folder: diagHash(this.id), special: this.specialFolder,
+        lockWaitMs: lockTime - callTime, ms: Date.now() - lockTime, ...diagError(ex) }); // DIAGNOSTIC BUILD ONLY
+      throw ex;
     } finally {
       lock.release();
     }
@@ -400,6 +409,8 @@ export class EWSFolder extends ExchangeFolder {
   /** Lists only the new messages, and downloads them.
    * @returns the new messages */
   async getNewMessages(): Promise<Collection<EWSEMail>> {
+    diag("folder.getNewMessages", { acct: diagHash(this.account.id), folder: diagHash(this.id), special: this.specialFolder,
+      hasSyncState: !!this.syncState }); // DIAGNOSTIC BUILD ONLY
     if (!this.syncState) {
       // Without sync state, the server returns the entire folder
       return await this.getRecentMessages() as Collection<EWSEMail>;

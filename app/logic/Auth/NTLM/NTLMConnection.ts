@@ -7,6 +7,7 @@ import { Lock } from "../../util/flow/Lock";
 import { Timeout } from "../../util/flow/Timeout";
 import { assert, waitTime } from "../../util/util";
 import { gt } from "../../../l10n/l10n";
+import { diag, diagError } from "../../util/diagLog";
 
 /**
  * A single HTTP connection to a server that uses NTLM authentication.
@@ -40,6 +41,9 @@ export class NTLMConnection {
   protected readonly lock = new Lock();
   /** from `NTLMConnectionPool` */
   protected readonly handshakeLock: Lock;
+  /** DIAGNOSTIC BUILD ONLY: identifies this connection in the log */
+  protected static lastID = 0;
+  readonly id = ++NTLMConnection.lastID;
 
   constructor(account: EWSAccount, cookies?: CookieJar, handshakeLock?: Lock) {
     this.account = account;
@@ -57,7 +61,10 @@ export class NTLMConnection {
    * @throws LoginError if the server rejected the credentials
    */
   async request(body: string, options: NTLMRequestOptions = {}): Promise<NTLMResponse> {
+    let callTime = Date.now(); // DIAGNOSTIC BUILD ONLY
     let locked = await this.lock.lock();
+    diag("ntlm.request", { ntlmConn: this.id, stream: !!options.onChunk, purpose: options.purpose,
+      lockWaitMs: Date.now() - callTime, hasHTTPConnection: !!this.conn }); // DIAGNOSTIC BUILD ONLY
     try {
       this.conn ??= await appGlobal.remoteApp.newHTTPConnection(this.account.url,
         { acceptBrokenTLSCerts: this.account.acceptBrokenTLSCerts });
@@ -76,7 +83,9 @@ export class NTLMConnection {
     try {
       let authorization: string | null = null;
       let loggedInSocketID = this.authenticatedSocketID;
-      if (!loggedInSocketID || !await this.conn.isAlive()) {
+      let alive = loggedInSocketID ? await this.conn.isAlive() : null; // DIAGNOSTIC BUILD ONLY: same calls as before
+      diag("ntlm.state", { ntlmConn: this.id, authenticatedSocketID: loggedInSocketID, alive, mayRetry }); // DIAGNOSTIC BUILD ONLY
+      if (!loggedInSocketID || !alive) {
         let challenge = await this.negotiate();
         if (challenge.type2) {
           // The login rides on the actual request, saving a round trip
@@ -85,7 +94,10 @@ export class NTLMConnection {
         } // else: server does not require authentication
         loggedInSocketID = challenge.socketID;
       }
+      let sendTime = Date.now(); // DIAGNOSTIC BUILD ONLY
       let response = new NTLMResponse(await this.send(authorization, body, options));
+      diag("ntlm.response", { ntlmConn: this.id, status: response.status, socketID: response.socketID,
+        loggedInSocketID, loginSent: !!authorization, stream: !!options.onChunk, ms: Date.now() - sendTime }); // DIAGNOSTIC BUILD ONLY
       if (response.status != 401) {
         this.authenticatedSocketID = response.socketID;
         return response;
@@ -100,6 +112,8 @@ export class NTLMConnection {
       // login on this new connection. Either way: Log in again.
       return mayRetry ? null : response;
     } catch (ex) {
+      diag("ntlm.error", { ntlmConn: this.id, mayRetry, stream: !!options.onChunk, ...diagError(ex),
+        willRetry: !!(mayRetry && ex?.reusedSocket && !ex.responseStarted && kConnectionDropCodes.includes(ex.code)) }); // DIAGNOSTIC BUILD ONLY
       if (mayRetry && ex?.reusedSocket && !ex.responseStarted &&
           kConnectionDropCodes.includes(ex.code)) {
         // Keep-alive race: The server closed the connection at the moment
@@ -120,12 +134,25 @@ export class NTLMConnection {
     let type1 = await appGlobal.remoteApp.createType1Message();
     // Server ignores the body of this step, so don't waste bandwidth
     // A VPN tunnel needs some time after computer woke up, can cause errors "before secure TLS connection"
+    let attempt = 0; // DIAGNOSTIC BUILD ONLY
     let response = await retryOnTransientError(async () => {
       // Some servers and VPN gateways drop connections when multiple are established at the same time.
+      let callTime = Date.now(); // DIAGNOSTIC BUILD ONLY
       let locked = await this.handshakeLock.lock();
-      let timeout = new Timeout(11, () => locked.release()); // if we hang, let the others connect
+      let lockTime = Date.now(); // DIAGNOSTIC BUILD ONLY
+      let timeout = new Timeout(11, () => {
+        diag("ntlm.handshakeLockReleasedByTimeout", { ntlmConn: this.id }); // DIAGNOSTIC BUILD ONLY
+        locked.release();
+      }); // if we hang, let the others connect
       try {
-        return await this.send(type1, "", { timeoutSec: 10 * waitTime.factor }); // tests wait less
+        let result = await this.send(type1, "", { timeoutSec: 10 * waitTime.factor }); // tests wait less
+        diag("ntlm.negotiate", { ntlmConn: this.id, attempt: ++attempt, status: result.status, socketID: result.socketID,
+          http: result.connectionID, lockWaitMs: lockTime - callTime, ms: Date.now() - lockTime }); // DIAGNOSTIC BUILD ONLY
+        return result;
+      } catch (ex) {
+        diag("ntlm.negotiate", { ntlmConn: this.id, attempt: ++attempt, lockWaitMs: lockTime - callTime,
+          ms: Date.now() - lockTime, ...diagError(ex) }); // DIAGNOSTIC BUILD ONLY
+        throw ex;
       } finally {
         timeout.fulfilled();
         locked.release();
@@ -164,6 +191,7 @@ export class NTLMConnection {
   /** Closes the TCP connection and aborts any request underway.
    * The connection cannot be used again afterwards. */
   close(): void {
+    diag("ntlm.close", { ntlmConn: this.id, hasHTTPConnection: !!this.conn }); // DIAGNOSTIC BUILD ONLY
     this.authenticatedSocketID = 0;
     this.conn?.close().catch(console.error);
   }

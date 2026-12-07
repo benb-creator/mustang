@@ -5,6 +5,7 @@ import { ConnectionPurpose } from "../../Mail/EWS/ConnectionPurpose";
 import { Lock } from "../../util/flow/Lock";
 import { Semaphore } from "../../util/flow/Semaphore";
 import { arrayRemove } from "../../util/util";
+import { diag } from "../../util/diagLog";
 
 /**
  * Runs parallel requests to an NTLM server over a set of `NTLMConnection`s.
@@ -38,12 +39,16 @@ export class NTLMConnectionPool {
 
   /** POSTs to the account URL, over the first free connection */
   async request(body: string, options: NTLMRequestOptions = {}): Promise<NTLMResponse> {
+    let callTime = Date.now(); // DIAGNOSTIC BUILD ONLY
     let locked = await this.semaphores.get(options.purpose ?? ConnectionPurpose.Display).lock();
     let conn = this.free.pop();
+    let isNew = !conn; // DIAGNOSTIC BUILD ONLY
     if (!conn) {
       conn = new NTLMConnection(this.account, this.cookies, this.handshakeLock);
       this.all.push(conn);
     }
+    diag("pool.request", { purpose: options.purpose, ntlmConn: conn.id, isNew, semaphoreWaitMs: Date.now() - callTime,
+      free: this.free.length, all: this.all.length }); // DIAGNOSTIC BUILD ONLY
     try {
       let response = await conn.request(body, options);
       if (this.all.includes(conn)) {
@@ -69,10 +74,13 @@ export class NTLMConnectionPool {
    * @param _streamID only `NTLMChromiumSession` needs it
    */
   newDedicatedConnection(_streamID?: string): NTLMConnection {
-    return new NTLMConnection(this.account, this.cookies, this.handshakeLock);
+    let conn = new NTLMConnection(this.account, this.cookies, this.handshakeLock);
+    diag("pool.dedicated", { ntlmConn: conn.id }); // DIAGNOSTIC BUILD ONLY
+    return conn;
   }
 
   protected remove(conn: NTLMConnection): void {
+    diag("pool.remove", { ntlmConn: conn.id }); // DIAGNOSTIC BUILD ONLY
     conn.close();
     arrayRemove(this.all, conn);
   }
@@ -80,6 +88,7 @@ export class NTLMConnectionPool {
   /** Closes all TCP connections, e.g. on logout.
    * The pool can still be used afterwards and would reconnect. */
   close(): void {
+    diag("pool.close", { connections: this.all.map(conn => conn.id) }); // DIAGNOSTIC BUILD ONLY
     for (let conn of this.all) {
       conn.close();
     }

@@ -35,6 +35,23 @@ export class HTTPConnection {
   protected requests = new Set<http.ClientRequest>();
   protected _closed = false;
 
+  /** DIAGNOSTIC BUILD ONLY: set by `backend.ts`. Stays null in tests. */
+  static diag: {
+    log: (event: string, data: Record<string, any>) => void,
+    proxy: (url: string, conn: number) => void,
+    route: (ip: string, conn: number) => void,
+  } | null = null;
+  protected static lastID = 0;
+  protected static lastRequestID = 0;
+  /** DIAGNOSTIC BUILD ONLY: identifies this connection in the log */
+  readonly id = ++HTTPConnection.lastID;
+  /** DIAGNOSTIC BUILD ONLY: what happened on each TCP socket so far */
+  protected socketStates = new WeakMap<object, SocketState>();
+
+  protected log(event: string, data: Record<string, any> = {}): void {
+    HTTPConnection.diag?.log(event, { conn: this.id, ...data });
+  }
+
   constructor(url: string, options?: HTTPConnectionOptions) {
     this.url = new URL(url);
     let secure = this.url.protocol == "https:";
@@ -53,6 +70,41 @@ export class HTTPConnection {
       }
     }
     this.agent = new this.protocolModule.Agent(agentOptions);
+    this.log("http.new", { host: this.url.host });
+    HTTPConnection.diag?.proxy(url, this.id);
+  }
+
+  /** DIAGNOSTIC BUILD ONLY: Logs what happens on this TCP socket, once per socket */
+  protected watchSocket(socket: any, socketID: number): SocketState {
+    let state = this.socketStates.get(socket);
+    if (state) {
+      return state;
+    }
+    state = { created: Date.now(), ip: "", connected: false, secured: false, local: "", remote: "" };
+    this.socketStates.set(socket, state);
+    let ms = () => Date.now() - state.created;
+    socket.on("lookup", (ex: any, address: string, family: any, host: string) => {
+      state.ip = address;
+      this.log("http.dns", { socket: socketID, host, address, family, ms: ms(),
+        error: ex ? ex.code ?? String(ex) : undefined });
+    });
+    socket.on("connect", () => {
+      state.connected = true;
+      state.local = `${socket.localAddress}:${socket.localPort}`;
+      state.remote = `${socket.remoteAddress}:${socket.remotePort}`;
+      this.log("http.tcpConnected", { socket: socketID, local: state.local, remote: state.remote, ms: ms() });
+    });
+    socket.on("secureConnect", () => {
+      state.secured = true;
+      this.log("http.tlsConnected", { socket: socketID, protocol: socket.getProtocol?.(), authorized: socket.authorized,
+        authorizationError: socket.authorizationError ? String(socket.authorizationError) : undefined, ms: ms() });
+    });
+    socket.on("end", () => this.log("http.socketEnd", { socket: socketID, ms: ms() })); // the server closed its side
+    socket.on("close", (hadError: boolean) => this.log("http.socketClose", { socket: socketID, hadError,
+      bytesRead: socket.bytesRead, bytesWritten: socket.bytesWritten, ms: ms() }));
+    socket.on("error", (ex: any) => this.log("http.socketError", { socket: socketID, code: ex?.code,
+      error: String(ex?.message ?? ex), ms: ms() }));
+    return state;
   }
 
   /**
@@ -82,6 +134,11 @@ export class HTTPConnection {
       ...options.headers,
     };
     let timeoutSec = options.timeoutSec ?? 30;
+    let requestID = ++HTTPConnection.lastRequestID;
+    let startTime = Date.now();
+    let ms = () => Date.now() - startTime;
+    this.log("http.request", { req: requestID, stream: !!onChunk, timeoutSec: onChunk ? 0 : timeoutSec,
+      bodyBytes: Buffer.byteLength(body), auth: headers.Authorization?.split(" ")[0] ?? null });
     let req = this.protocolModule.request(this.url, {
       method: options.method ?? "POST",
       headers,
@@ -96,10 +153,16 @@ export class HTTPConnection {
         let socketID = 0;
         let reusedSocket = false;
         let responseStarted = false;
+        let currentSocket: any = null;
+        let sent = false;
         // Own properties, so they survive the JPC serialization, like `code`
         let fail = (ex: any) => {
           ex.reusedSocket = reusedSocket;
           ex.responseStarted = responseStarted;
+          ex.connectionID = this.id;
+          let state = currentSocket ? this.socketStates.get(currentSocket) : undefined;
+          this.log("http.error", { req: requestID, code: ex?.code, error: String(ex?.message ?? ex), ms: ms(),
+            socket: socketID, reused: reusedSocket, tcp: state?.connected, tls: state?.secured, sent, responseStarted });
           reject(ex);
         };
         req.on("socket", socket => {
@@ -110,15 +173,35 @@ export class HTTPConnection {
           }
           socketID = id;
           reusedSocket = req.reusedSocket;
+          currentSocket = socket;
+          this.log("http.socket", { req: requestID, socket: id, reused: reusedSocket,
+            connecting: (socket as any).connecting, ms: ms() });
+          this.watchSocket(socket, id);
+        });
+        req.on("finish", () => {
+          sent = true;
+          this.log("http.sent", { req: requestID, ms: ms() });
         });
         req.on("error", fail);
         // No retry, because server may have processed the request
-        req.on("timeout", () => req.destroy(newErrorWithCode(
-          `Server did not answer within ${timeoutSec} seconds`, "ETIMEDOUT")));
+        req.on("timeout", () => {
+          let state = currentSocket ? this.socketStates.get(currentSocket) : undefined;
+          this.log("http.timeout", { req: requestID, timeoutSec, ms: ms(), socket: socketID, reused: reusedSocket,
+            ip: state?.ip || null, tcp: state?.connected, tls: state?.secured, sent, responseStarted,
+            local: state?.local, remote: state?.remote });
+          HTTPConnection.diag?.route(state?.ip || currentSocket?.remoteAddress, this.id);
+          req.destroy(newErrorWithCode(
+            `Server did not answer within ${timeoutSec} seconds`, "ETIMEDOUT"));
+        });
         req.on("response", res => {
           responseStarted = true;
-          this.readResponse(res, socketID, reusedSocket, onChunk)
-            .then(resolve, fail);
+          this.log("http.response", { req: requestID, status: res.statusCode, ms: ms(), socket: socketID,
+            headers: pickHeaders(res.headers) });
+          this.readResponse(res, socketID, reusedSocket, onChunk, requestID)
+            .then(response => {
+              this.log("http.done", { req: requestID, status: response.status, ms: ms(), bodyChars: response.body.length });
+              resolve(response);
+            }, fail);
         });
         req.end(body);
       });
@@ -129,7 +212,7 @@ export class HTTPConnection {
 
   protected async readResponse(res: http.IncomingMessage,
       socketID: number, reusedSocket: boolean,
-      onChunk?: (chunk: string) => Promise<void>): Promise<HTTPConnectionResponse> {
+      onChunk?: (chunk: string) => Promise<void>, requestID = 0): Promise<HTTPConnectionResponse> {
     let response: HTTPConnectionResponse = {
       status: res.statusCode ?? 0,
       statusText: res.statusMessage ?? "",
@@ -138,6 +221,7 @@ export class HTTPConnection {
       body: "",
       socketID,
       reusedSocket,
+      connectionID: this.id,
     };
     let stream: NodeJS.ReadableStream = res;
     let encoding = res.headers["content-encoding"];
@@ -146,7 +230,19 @@ export class HTTPConnection {
       res.on("error", ex => unzip.destroy(ex));
       stream = res.pipe(unzip);
     }
-    response.body = await readBodyText(stream, response.ok ? onChunk : undefined);
+    let chunks = 0;
+    let lastChunk = Date.now();
+    let loggedOnChunk = onChunk && (async (chunk: string) => {
+      let now = Date.now();
+      this.log("http.chunk", { req: requestID, n: ++chunks, chars: chunk.length, gapMs: now - lastChunk });
+      lastChunk = now;
+      await onChunk(chunk);
+      let took = Date.now() - now;
+      if (took > 1000) { // the window took long to process it
+        this.log("http.chunkSlow", { req: requestID, n: chunks, ms: took });
+      }
+    });
+    response.body = await readBodyText(stream, response.ok ? loggedOnChunk : undefined);
     return response;
   }
 
@@ -171,6 +267,7 @@ export class HTTPConnection {
 
   /** Closes the TCP connection and aborts any in-flight request. */
   close(): void {
+    this.log("http.close", { inflight: this.requests.size });
     this._closed = true;
     for (let req of this.requests) {
       req.destroy(newErrorWithCode("HTTP connection was closed", "ECONNCLOSED"));
@@ -199,6 +296,40 @@ export interface HTTPConnectionResponse {
    * on the error), the server closed the connection while the request was on
    * the wire, and it is safe to retry. */
   reusedSocket: boolean;
+  /** DIAGNOSTIC BUILD ONLY: `HTTPConnection.id` */
+  connectionID?: number;
+}
+
+/** DIAGNOSTIC BUILD ONLY */
+interface SocketState {
+  created: number;
+  ip: string;
+  connected: boolean;
+  secured: boolean;
+  local: string;
+  remote: string;
+}
+
+/** DIAGNOSTIC BUILD ONLY: The response headers that show the path through
+ * load balancers and Exchange servers, and the authentication. No cookie values. */
+function pickHeaders(headers: http.IncomingHttpHeaders): Record<string, any> {
+  let result: Record<string, any> = {};
+  for (let name of ["x-feserver", "x-beserver", "x-calculatedbetarget", "x-diaginfo", "x-proxy-backendserverstatus",
+      "server", "content-type", "content-length", "content-encoding", "transfer-encoding", "connection", "keep-alive", "persistent-auth"]) {
+    if (headers[name]) {
+      result[name] = headers[name];
+    }
+  }
+  let wwwAuthenticate = headers["www-authenticate"];
+  if (wwwAuthenticate) {
+    result.wwwAuthenticate = (Array.isArray(wwwAuthenticate) ? wwwAuthenticate : [wwwAuthenticate])
+      .map(value => value.split(" ")[0] + (value.includes(" ") ? "+token" : ""));
+  }
+  let setCookie = headers["set-cookie"];
+  if (setCookie) {
+    result.setCookieNames = setCookie.map(cookie => cookie.split("=")[0]);
+  }
+  return result;
 }
 
 function newErrorWithCode(message: string, code: string): Error {
