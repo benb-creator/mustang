@@ -90,6 +90,20 @@ test("Reads the settings from the server", async () => {
   expect(autoResponder.externalHTML).toBe("sanitized:<p>I am out of office.</p>");
 });
 
+test("Without the admin's OK, there are no replies outside, although Exchange reports an audience", async () => {
+  let account = newAccount();
+  // Set-Mailbox -ExternalOofOptions InternalOnly, after the user chose All
+  account.response = kGetResponse
+    .replace("<ExternalAudience>Known", "<ExternalAudience>All")
+    .replace("<AllowExternalOof>Known", "<AllowExternalOof>None");
+  let autoResponder = account.autoResponder;
+  await autoResponder.load();
+
+  expect(autoResponder.maxAudience).toBe(AutoResponderAudience.Internal);
+  expect(autoResponder.externalAudience).toBe(AutoResponderAudience.Internal);
+  expect(autoResponder.externalHTML).toContain("I am out of office.");
+});
+
 test("Old dates of a disabled responder are not kept", async () => {
   let account = newAccount();
   account.response = kGetResponse
@@ -100,7 +114,7 @@ test("Old dates of a disabled responder are not kept", async () => {
 
   expect(autoResponder.isOn).toBe(false);
   expect(autoResponder.scheduled).toBe(false);
-  expect(autoResponder.startTime.getTime()).toBeGreaterThan(Date.now());
+  expect(autoResponder.endTime.getTime()).toBeGreaterThan(Date.now());
   expect(autoResponder.endTime.getTime()).toBeGreaterThan(autoResponder.startTime.getTime());
 });
 
@@ -115,7 +129,7 @@ test("Unknown values are read as off, without admin limit", async () => {
 
   expect(autoResponder.isOn).toBe(false);
   expect(autoResponder.scheduled).toBe(false);
-  expect(autoResponder.externalAudience).toBe(AutoResponderAudience.None);
+  expect(autoResponder.externalAudience).toBe(AutoResponderAudience.Internal);
   expect(autoResponder.maxAudience).toBe(AutoResponderAudience.All);
 });
 

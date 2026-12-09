@@ -25,7 +25,7 @@
     <RibbonButton label={$t`Delete`} icon={DeleteIcon}
       onClick={async () => { await Promise.all(messages.map(message => message.deleteMessage())); }}
       disabled={noSelection} shortCutInfo={$t`Del *=> Delete key`} />
-    <RibbonButton label={$t`Archive`} icon={ArchiveIcon}
+    <RibbonButton label={$t`Archive *=> Move the message to the Archive folder`} icon={ArchiveIcon}
       onClick={() => MessageActions.archive(messages)}
       disabled={noSelection} shortCutInfo={$t`Backspace *=> Backspace key`} />
   </RibbonGroup>
@@ -118,7 +118,7 @@
   import type { MailAccount } from "../../../logic/Mail/MailAccount";
   import { appGlobal } from "../../../logic/app";
   import { MessageActions } from "../MessageActions";
-  import { openMoveMessages } from "../Message/MessageMovePopup.svelte";
+  import { openMoveMessages } from "../Selected";
   import RibbonTab from "../../Shared/Ribbon/RibbonTab.svelte";
   import RibbonGroup from "../../Shared/Ribbon/RibbonGroup.svelte";
   import RibbonButton from "../../Shared/Ribbon/RibbonButton.svelte";
