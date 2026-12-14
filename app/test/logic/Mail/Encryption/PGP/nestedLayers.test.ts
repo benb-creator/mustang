@@ -4,6 +4,8 @@ import { appGlobal } from "../../../../../logic/app";
 import { MailIdentity } from "../../../../../logic/Mail/MailIdentity";
 import { PGPPrivateKey } from "../../../../../logic/Mail/Encryption/PGP/PGPPrivateKey";
 import type { Folder } from "../../../../../logic/Mail/Folder";
+import { EMail } from "../../../../../logic/Mail/EMail";
+import { allAccountsAccount } from "../../../../../logic/Mail/AccountsList/ShowAccounts";
 import { expect, test, describe, beforeAll } from "vitest";
 
 describe("Nested PGP layers", () => {
@@ -52,22 +54,52 @@ describe("Nested PGP layers", () => {
   async function read(layers: number): Promise<{ text: string, errors: Error[] }> {
     let errors: Error[] = [];
     folder.account.errorCallback = (ex) => errors.push(ex);
+    let email = folder.newEMail();
+    email.mime = await encryptedLayers(layers);
+    await email.parseMIME();
+    return { text: email.text?.trim(), errors };
+  }
+
+  async function encryptedLayers(layers: number): Promise<Uint8Array> {
     let mime = kHeaders + "Content-Type: text/plain\r\n\r\nHello\r\n";
     for (let i = 0; i < layers; i++) {
       mime = await encrypted(mime);
     }
-    let email = folder.newEMail();
-    email.mime = new TextEncoder().encode(mime);
-    await email.parseMIME();
-    return { text: email.text?.trim(), errors };
+    return new TextEncoder().encode(mime);
   }
 
   test("A message encrypted twice is read", async () => {
     expect(await read(2)).toEqual({ text: "Hello", errors: [] });
   });
 
+  test("A message that is not in my accounts, e.g. an opened file, is decrypted, without saving and without error", async () => {
+    let errors: Error[] = [];
+    let errorCallback = allAccountsAccount.errorCallback;
+    allAccountsAccount.errorCallback = (ex) => errors.push(ex);
+    try {
+      let email = new EMail(allAccountsAccount.inbox);
+      email.mime = await encryptedLayers(1);
+      await email.parseMIME();
+      expect(email.text?.trim()).toBe("Hello");
+      expect(errors).toEqual([]);
+    } finally {
+      allAccountsAccount.errorCallback = errorCallback;
+    }
+  });
+
   test("Endless layers are not unwrapped, and that is reported", async () => {
     let { errors } = await read(25);
     expect(errors.length).toBeGreaterThan(0);
+  });
+
+  test("Opening a message with endless layers shows the error instead of an empty body", async () => {
+    let mime = await encryptedLayers(25);
+    let email = folder.newEMail();
+    email.download = async () => { // as the protocols do
+      email.mime = mime;
+      await email.parseMIME();
+    };
+    await email.loadBody();
+    expect(email.html).toMatch(/layers/);
   });
 });

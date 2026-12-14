@@ -1,12 +1,14 @@
-import type { Event } from "../Event";
+import type { CalEvent } from "../Event";
 import { Participant } from "../Participant";
 import { RecurrenceRule } from "../RecurrenceRule";
 import { ParticipationStatus, InvitationResponse } from "../Invitation/InvitationStatus";
 import { ContentDisposition } from "../../Abstract/Attachment";
+import { getTagByName } from "../../Abstract/Tag";
 import { ICalContainer, ICalParser } from "./ICalParser";
 import { ICalTimezone } from "./ICalTimezone";
 import { WindowsToIANATimezone } from "./WindowsTimezone";
-import { fileExtensionForMIMEType, type URLString } from "../../util/util";
+import { ensureArray, type URLString } from "../../util/util";
+import { fileExtensionForMIMEType } from "../../Files/FileType/MIMETypes";
 import { base64ToUint8Array, stringFromDataURL } from "../../util/blob";
 import { sanitize } from "../../../../lib/util/sanitizeDatatypes";
 import { gt } from "../../../l10n/l10n";
@@ -18,7 +20,7 @@ import type { ArrayColl } from "svelte-collections";
  * @param baseURL Where the .ics came from, to resolve relative URLs in it
  * @returns whether an iCal event is indeed contained an event
  */
-export function convertICalToEvent(ics: string, event: Event, baseURL?: URLString): boolean {
+export function convertICalToEvent(ics: string, event: CalEvent, baseURL?: URLString): boolean {
   let parsed = new ICalParser(ics);
   let vevents = parsed.containers.vcalendar?.[0].containers.vevent;
   if (!vevents?.length) {
@@ -33,11 +35,11 @@ export function convertICalToEvent(ics: string, event: Event, baseURL?: URLStrin
 
 /**
  * Takes a iCal .ics calendar file with events (multiple iCal events concatenated) and
- * returns Event objects for it.
+ * returns CalEvent objects for it.
  * @param iCalFile file contents
- * @param newEvent Factory function to create the subclass of Event that you need
+ * @param newEvent Factory function to create the subclass of CalEvent that you need
  */
-export function convertICalToEvents(iCalFile: string, newEvent: () => Event, errorCallback: (ex: Error) => void): Event[] {
+export function convertICalToEvents(iCalFile: string, newEvent: () => CalEvent, errorCallback: (ex: Error) => void): CalEvent[] {
   let events = [];
   let vevents = new ICalParser(iCalFile).containers.vcalendar?.flatMap(vcalendar => vcalendar.containers.vevent ?? []) ?? [];
   if (!vevents.length) {
@@ -61,7 +63,7 @@ export function convertICalToEvents(iCalFile: string, newEvent: () => Event, err
  * @param baseURL Where the .ics came from, to resolve relative URLs in it
  * TODO need to handle more removed properties
  */
-export function convertICalContainerToEvent(vevent: ICalContainer, event: Event, baseURL?: URLString): void {
+export function convertICalContainerToEvent(vevent: ICalContainer, event: CalEvent, baseURL?: URLString): void {
   if (vevent.entries.uid) {
     event.calUID = vevent.entries.uid[0].value;
   }
@@ -159,6 +161,11 @@ export function convertICalContainerToEvent(vevent: ICalContainer, event: Event,
       event.participants.add(participant);
     }
   }
+  // RFC 5545 3.8.1.2: Several names per line, and several lines
+  event.tags.replaceAll(ensureArray(vevent.entries.categories)
+    .flatMap(entry => entry.listValues)
+    .filter(Boolean)
+    .map(name => getTagByName(name)));
   readAttachments(vevent, event, baseURL);
 }
 
@@ -174,7 +181,7 @@ function emailAddressFromCalAddress(calAddress: string): string {
  * or - the default - only a URI where the file is stored, e.g. Nextcloud saves the
  * files in the user's file storage. `SIZE` and `FILENAME` are RFC 8607,
  * `X-FILENAME` is what Outlook writes. */
-function readAttachments(vevent: ICalContainer, event: Event, baseURL?: URLString): void {
+function readAttachments(vevent: ICalContainer, event: CalEvent, baseURL?: URLString): void {
   event.attachments.clear(); // in case we're updating an existing event
   let fallbackID = 0;
   for (let entry of vevent.entries.attach ?? []) {

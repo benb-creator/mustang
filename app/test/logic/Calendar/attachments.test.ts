@@ -1,7 +1,7 @@
 // app first, to resolve the import cycle around Abstract/Account.ts
 import { appGlobal } from "../../../logic/app";
 import { Calendar } from "../../../logic/Calendar/Calendar";
-import type { Event } from "../../../logic/Calendar/Event";
+import type { CalEvent } from "../../../logic/Calendar/Event";
 import { Participant } from "../../../logic/Calendar/Participant";
 import { InvitationResponse } from "../../../logic/Calendar/Invitation/InvitationStatus";
 import { SQLCalendar } from "../../../logic/Calendar/SQL/SQLCalendar";
@@ -51,6 +51,7 @@ beforeAll(async () => {
     },
     readFile: (filepath: string) => fsPromises.readFile(filepath),
     fs: fsPromises,
+    path: { join: path.join },
     createWebDAVClient: () => nextcloudFilesClient,
     kyCreate: () => nextcloudWeb,
     createIMAPFlowConnection: () => {
@@ -65,7 +66,7 @@ beforeAll(async () => {
   appGlobal.calendars.add(calendar);
 });
 
-function newTestEvent(title: string): Event {
+function newTestEvent(title: string): CalEvent {
   let event = calendar.newEvent();
   event.title = title;
   event.startTime = new Date("2026-07-14T10:00:00Z");
