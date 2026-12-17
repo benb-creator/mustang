@@ -194,11 +194,11 @@ export const NamedCurve: Record<string, number> = {
   secp521r1: 521,
 }
 
-/** The size in bits of the key of an AES key wrap algorithm. RFC 3565 */
-export const KeyWrapAlgorithm: Record<string, number> = {
-  aes128wrap: 128,
-  aes192wrap: 192,
-  aes256wrap: 256,
+/** The size in bytes of the key of an AES key wrap algorithm. RFC 3565 */
+export const KeyWrapAlgorithm: Record<string, bigint> = {
+  aes128wrap: 16n,
+  aes192wrap: 24n,
+  aes256wrap: 32n,
 }
 
 /** Extracts the WebCrypto hash algorithm of the key derivation of a `KEMRecipientInfo`. RFC 8619 */
