@@ -25,3 +25,30 @@ test("The tooltip of a mailto: or tel: link shows the address, without \"null\" 
   expect(phoneTitle).not.toContain("null");
   expect(phoneTitle).toContain("+491234567");
 });
+
+/** The `srcset` of an image in a mail */
+function srcset(value: string): string {
+  let html = sanitizeHTML(`<p><img src="cid:a" srcset="${value}"></p>`);
+  return new DOMParser().parseFromString(html, "text/html").querySelector("img").getAttribute("srcset") ?? "";
+}
+
+test.each([
+  "https://evil.example/b",
+  "cid:a 1x, https://evil.example/b 2x",
+  "cid:a 1x ,https://evil.example/b",
+  "cid:a 1x,https://evil.example/b",
+  "cid:a 1x-y,https://evil.example/b",
+  "cid:a -1x,https://evil.example/b",
+  "cid:a 1x+,https://evil.example/b 2x",
+  "cid:a (1x),https://evil.example/b",
+])("srcset %s loads no remote image", value => {
+  expect(srcset(value)).not.toContain("evil.example");
+});
+
+test.each([
+  "cid:a 1x, cid:b 2x",
+  "cid:a 1x,cid:b 2x",
+  "cid:a 100w, data:image/png;base64,AAAA 200w",
+])("srcset %s stays", value => {
+  expect(srcset(value)).toBe(value);
+});
