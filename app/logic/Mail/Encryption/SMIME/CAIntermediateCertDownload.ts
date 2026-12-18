@@ -1,5 +1,6 @@
 import { AuthorityInfoAccess, Certificate } from "./SMIMEASN1";
 import { appGlobal } from "../../../app";
+import { makeAbortable } from "../../../util/flow/Abortable";
 import { Timeout } from "../../../util/flow/Timeout";
 import { k1MinuteMS } from "../../../util/date";
 import { assert, type URLString } from "../../../util/util";
@@ -43,15 +44,20 @@ export class CAIntermediateCertDownload {
   }
 
   protected async fetchCertificates(url: URLString): Promise<Uint8Array> {
+    const kTimeoutSeconds = 10;
+    let abort = new AbortController();
+    let timeout = new Timeout(kTimeoutSeconds, () => abort.abort());
     try {
-      let ky = await appGlobal.remoteApp.kyCreate({ retry: 0, timeout: 10000 });
-      let answer = new Uint8Array(await ky.get(url, { result: "arrayBuffer" }));
+      let ky = await appGlobal.remoteApp.kyCreate({ retry: 0 });
+      let answer = new Uint8Array(await makeAbortable(ky.get(url, { result: "arrayBuffer" }), abort));
       const kMaxBytes = 256 * 1024;
       assert(answer.length <= kMaxBytes, `The CA certificate at ${url} is too large`);
       return answer;
     } catch (ex) {
       setTimeout(() => this.downloads.delete(url), 10 * k1MinuteMS); // retry after 10 min
       throw ex;
+    } finally {
+      timeout.fulfilled();
     }
   }
 }

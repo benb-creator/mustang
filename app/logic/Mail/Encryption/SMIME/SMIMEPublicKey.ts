@@ -466,9 +466,8 @@ export class SMIMEPublicKey extends PublicKey {
     if (!this.certificate) {
       return false;
     }
-    let algorithm = this.decodedCertificate.tbsCertificate.publicKey.algorithmIdentifier.algorithm;
     // ML-KEM can only encrypt, also without keyUsage in the certificate
-    return !sanitize.translate(algorithm, KEMAlgorithm, null) &&
+    return !sanitize.translate(this.decodedCertificate.tbsCertificate.publicKey.algorithmIdentifier.algorithm, KEMAlgorithm, null) &&
       this.allowsAnyKeyUsage(KeyUsageBit.digitalSignature, KeyUsageBit.nonRepudiation) && this.allowsEMailProtection();
   }
 

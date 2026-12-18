@@ -115,13 +115,13 @@ class OWAGetOwaUserConfigurationRequest {
 }
 
 class OWAGetMasterCategoryListRequest {
-  readonly request = {
-    __type: "GetMasterCategoryListRequest:#Exchange",
-    EmailAddress: "",
-  };
+  readonly request: any;
 
   constructor(emailAddress: string) {
-    this.request.EmailAddress = emailAddress;
+    this.request = {
+      __type: "GetMasterCategoryListRequest:#Exchange",
+      EmailAddress: emailAddress,
+    };
   }
 
   get action() {
@@ -130,13 +130,13 @@ class OWAGetMasterCategoryListRequest {
 }
 
 class OWAUpdateMasterCategoryListRequest {
-  readonly request = {
-    __type: "UpdateMasterCategoryListRequest:#Exchange",
-    AddCategoryList: [],
-  };
+  readonly request: any;
 
   constructor(addCategories: any[]) {
-    this.request.AddCategoryList = addCategories;
+    this.request = {
+      __type: "UpdateMasterCategoryListRequest:#Exchange",
+      AddCategoryList: addCategories,
+    };
   }
 
   get action() {
