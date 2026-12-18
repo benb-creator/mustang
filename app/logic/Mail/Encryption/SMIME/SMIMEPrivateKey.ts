@@ -83,13 +83,13 @@ export class SMIMEPrivateKey extends SMIMEPublicKey implements PrivateKey {
   /** Decrypts the content key that the sender encrypted to our ML-KEM or composite ML-KEM key. RFC 9629 section 2 */
   async decryptKEM(kemri: KEMRecipientInfo): Promise<Uint8Array> {
     let { version, kem, kemct, kdf, kekLength, wrap, encryptedKey } = kemri;
-    let kekBytes = sanitize.translate(wrap.algorithm, KeyWrapAlgorithm, null);
-    if (!sanitize.translate(kdf.algorithm, HKDFAlgorithm, null) || !kekBytes) {
+    let kekBits = sanitize.translate(wrap.algorithm, KeyWrapAlgorithm, null);
+    if (!sanitize.translate(kdf.algorithm, HKDFAlgorithm, null) || !kekBits) {
       throw new CannotReadMail(null, gt`The key of this message is encrypted with ${algorithmName(kdf.algorithm)} and ${algorithmName(wrap.algorithm)}, which is not supported`);
     }
     let privateKeyInfo = PrivateKeyInfo.decode(await this.decryptKeyPKCS8());
     // RFC 9629 sections 3 and 5, and the parameters must be absent: RFC 9936 section 2.1, RFC 3565 section 2.3.2, composite draft section 5.3
-    if (version != 0n || kem.algorithm != privateKeyInfo.privateKeyAlgorithm.algorithm || kekLength != kekBytes ||
+    if (version != 0n || kem.algorithm != privateKeyInfo.privateKeyAlgorithm.algorithm || kekLength * 8n != BigInt(kekBits) ||
         kem.parameters || kdf.parameters || wrap.parameters) {
       throw new CannotReadMail(null, gt`Could not decrypt this message`);
     }

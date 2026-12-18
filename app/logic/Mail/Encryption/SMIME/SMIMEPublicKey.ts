@@ -205,7 +205,7 @@ export class SMIMEPublicKey extends PublicKey {
       kem: { algorithm: cert.tbsCertificate.publicKey.algorithmIdentifier.algorithm },
       kemct: cipherText,
       kdf: { algorithm: "hkdfWithSHA256" },
-      kekLength: KeyWrapAlgorithm[wrap],
+      kekLength: BigInt(KeyWrapAlgorithm[wrap] / 8),
       wrap: { algorithm: wrap },
       encryptedKey: null,
     };
