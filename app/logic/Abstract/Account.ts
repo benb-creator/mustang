@@ -98,15 +98,11 @@ export class Account extends Observable {
   /**
    * Convenience method for accounts to use to start up dependent accounts.
    * This should be called after the account has finished its own startup.
-   * They log in first, e.g. for their own notification stream. Their `login()`
-   * returns right away, given that we are logged in already.
    */
   protected async startupDependentAccounts() {
     for (let dependent of this.dependentAccounts()) {
-      dependent.dependentStartupOnce.runOnce(async () => {
-        await dependent.login(false);
-        await dependent.syncOnStartup();
-      }).catch(dependent.errorCallback);
+      dependent.dependentStartupOnce.runOnce(() => dependent.syncOnStartup())
+        .catch(dependent.errorCallback);
     }
   }
 

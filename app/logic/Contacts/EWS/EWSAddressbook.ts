@@ -10,6 +10,7 @@ import { kMaxCount } from "../../Mail/EWS/EWSFolder";
 import { sanitize } from "../../../../lib/util/sanitizeDatatypes";
 import { assert, ensureArray } from "../../util/util";
 import { Lock } from "../../util/flow/Lock";
+import { RunOnce } from "../../util/flow/RunOnce";
 import { gt } from "../../../l10n/l10n";
 import type { ArrayColl } from "svelte-collections";
 
@@ -19,6 +20,7 @@ export class EWSAddressbook extends ExchangeAddressbook implements EWSSubscribab
   folderID: string;
   declare readonly persons: ArrayColl<EWSPerson>;
   declare readonly groups: ArrayColl<EWSGroup>;
+  protected readonly loginRunOnce = new RunOnce<void>();
 
   get account(): EWSAccount {
     assert(this.mainAccount, gt`Address book ${this.name} lost the connection to its account`);
@@ -41,11 +43,14 @@ export class EWSAddressbook extends ExchangeAddressbook implements EWSSubscribab
   }
 
   async login(interactive: boolean): Promise<void> {
-    await super.login(interactive);
-    if (this.username != this.account.username) {
-      // Folders of the main user are covered by its `SubscribeToAllFolders`
-      await this.account.subscribeToNotificationsForSubaccount(this);
-    }
+    await this.loginRunOnce.runOnce(async () => {
+      await super.login(interactive); // may call us again, via our main account
+      if (this.username != this.account.username) {
+        // Folders of the main user are covered by its `SubscribeToAllFolders`
+        this.account.subscribeToNotificationsForSubaccount(this)
+          .catch(this.errorCallback);
+      }
+    });
   }
 
   async listContacts() {

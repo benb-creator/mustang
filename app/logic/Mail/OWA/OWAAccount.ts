@@ -183,12 +183,11 @@ export class OWAAccount extends ExchangeMailAccount {
 
   async login(interactive: boolean): Promise<void> {
     await this.loginRunOnce.runOnce(async () => {
-      if (this.mainAccount) {
-        await this.mainAccount.login(interactive);
+      await super.login(interactive);
+      if (this.isDependentAccount) {
         return;
       }
       await ensureLicensed();
-      await super.login(interactive);
       await this.loginCommon(interactive);
       this.authorizationHeader = await appGlobal.remoteApp.OWA.getAnyScrapedAuth(this.partition);
       this.hasLoggedIn = true;

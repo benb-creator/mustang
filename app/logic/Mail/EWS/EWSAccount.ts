@@ -142,16 +142,27 @@ export class EWSAccount extends ExchangeMailAccount implements EWSSubscribable {
 
   async login(interactive: boolean): Promise<void> {
     await this.loginRunOnce.runOnce(async () => {
-      if (this.mainAccount) {
-        await this.mainAccount.login(interactive);
-        await (this.mainAccount as EWSAccount).subscribeToNotificationsForSubaccount(this);
-        return;
+      await super.login(interactive);
+      if (this.isDependentAccount) {
+        return; // `syncOnStartup()` subscribes to its notifications, because that needs the folder ID of the inbox
       }
       await ensureLicensed(); // Not in generic `Account`, to keep license code in the proprietary parts
-      await super.login(interactive);
       await this.loginCommon(interactive);
+      try {
+        await this.subscribeToNotifications();
+      } catch (ex) {
+        if (ex instanceof LoginError || isNetworkError(ex)) {
+          throw ex;
+        }
+        this.errorCallback(ex); // Without notifications, everything else still works
+      }
       this.hasLoggedIn = true;
       this.notifyObserversOfSubaccounts();
+      // For their notifications. Don't wait, because their `login()` may be waiting for us.
+      for (let dependent of this.dependentAccounts()) {
+        dependent.login(false)
+          .catch(dependent.errorCallback);
+      }
     });
   }
 
@@ -166,11 +177,8 @@ export class EWSAccount extends ExchangeMailAccount implements EWSSubscribable {
         this.tags.load()
           .catch(logErrorToServer);
         if (this.isDependentAccount) {
-          return; // `login()` subscribed us to the notifications
+          await (this.mainAccount as EWSAccount).subscribeToNotificationsForSubaccount(this);
         }
-        // `listFolders()` will subscribe to new user-added addressbooks and calendars
-
-        await this.subscribeToNotifications();
       } finally { // Even when the mail folders failed, so that calendar and addressbook still work
         await this.startupDependentAccounts();
       }

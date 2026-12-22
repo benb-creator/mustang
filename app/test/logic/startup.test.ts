@@ -37,7 +37,7 @@ test("The app start logs in, then starts up, once", async () => {
   expect(errors).toEqual([]);
   expect(remote.calls).toEqual(["login", "startup"]);
   expect(local.calls).toEqual(["login", "startup"]);
-  expect(dependent.calls).toEqual(["login", "startup"]); // by its main account
+  expect(dependent.calls).toEqual(["startup"]); // by its main account
 });
 
 test("When the network comes back, only the accounts that are logged out start again", async () => {
@@ -49,7 +49,7 @@ test("When the network comes back, only the accounts that are logged out start a
   expect(errors).toEqual([]);
   expect(remote.calls).toEqual(["login", "startup", "login", "startup"]);
   expect(local.calls).toEqual(["login", "startup"]);
-  expect(dependent.calls).toEqual(["login", "startup", "login", "startup"]);
+  expect(dependent.calls).toEqual(["startup", "startup"]);
 });
 
 test("The Login button of a logged out shared mailbox logs in the main account, which starts up both", async () => {
@@ -60,7 +60,7 @@ test("The Login button of a logged out shared mailbox logs in the main account, 
 
   expect(errors).toEqual([]);
   expect(remote.calls).toEqual(["login", "startup", "login", "startup", "login", "startup"]);
-  expect(dependent.calls).toEqual(["login", "startup", "login", "startup", "login", "startup"]);
+  expect(dependent.calls).toEqual(["startup", "startup", "startup"]);
 });
 
 test("The Login button of a shared mailbox starts up only that mailbox, when the main account is logged in", async () => {
@@ -68,7 +68,7 @@ test("The Login button of a shared mailbox starts up only that mailbox, when the
 
   expect(errors).toEqual([]);
   expect(remote.calls).toEqual(["login", "startup", "login", "startup", "login", "startup"]);
-  expect(dependent.calls).toEqual(["login", "startup", "login", "startup", "login", "startup", "login", "startup"]);
+  expect(dependent.calls).toEqual(["startup", "startup", "startup", "login", "startup"]);
 });
 
 test("While the server can't be reached, e.g. the VPN isn't up yet, we try again every 5 minutes", async () => {
@@ -173,7 +173,7 @@ class TestAccount extends ChatAccount {
   loginErrors: Error[] = [];
 
   get isLoggedIn(): boolean {
-    return this.loggedIn;
+    return this.isDependentAccount ? this.mainAccount.isLoggedIn : this.loggedIn;
   }
 
   async login(interactive: boolean) {
