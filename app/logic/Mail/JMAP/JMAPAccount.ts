@@ -1130,7 +1130,7 @@ export class JMAPAccount extends MailAccount {
     account.identities.add(identity);
     await account.save();
     appGlobal.emailAccounts.add(account);
-    await account.loginAndStartup(false);
+    await account.syncOnStartup();
     return account;
   }
 
