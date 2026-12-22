@@ -5,6 +5,7 @@ import type { EMail } from "../EMail";
 import type { Folder } from "../Folder";
 import { kMaxCount, ActiveSyncFolder, FolderType } from "./ActiveSyncFolder";
 import { ActiveSyncError } from "./ActiveSyncError";
+import { ActiveSyncAutoResponder } from "./ActiveSyncAutoResponder";
 import { CreateMIME } from "../SMTP/CreateMIME";
 import { newAddressbookForProtocol } from "../../Contacts/AccountsList/Addressbooks";
 import { ActiveSyncGAL } from "../../Contacts/ActiveSync/ActiveSyncGAL";
@@ -19,6 +20,7 @@ import { appGlobal } from "../../app";
 import { Throttle } from "../../util/flow/Throttle";
 import { Semaphore } from "../../util/flow/Semaphore";
 import { RunOnce } from "../../util/flow/RunOnce";
+import { isTransientError } from "../../util/netUtil";
 import { ensureArray, assert, NotSupported } from "../../util/util";
 import { sanitize } from "../../../../lib/util/sanitizeDatatypes";
 import { ArrayColl } from "svelte-collections";
@@ -53,6 +55,10 @@ export class ActiveSyncAccount extends ExchangeMailAccount {
    * not tell which of the emails that we already have it found, and list them twice. */
   newSearch(): null {
     return null;
+  }
+
+  newAutoResponder(): ActiveSyncAutoResponder {
+    return new ActiveSyncAutoResponder(this);
   }
 
   /**
@@ -107,14 +113,15 @@ export class ActiveSyncAccount extends ExchangeMailAccount {
   async syncOnStartup() {
     await this.startupRunOnce.runOnce(async () => {
       try {
-        await super.syncOnStartup();
-
-        // `listFolders()` will subscribe to new user-added addressbooks and calendars
-
+        // One-time setup. Server errors should not stop these.
         if (!this.isDependentAccount &&
             !appGlobal.searchOnlyAddressbooks.some(ab => ab.mainAccount == this)) {
           appGlobal.searchOnlyAddressbooks.add(new ActiveSyncGAL(this));
         }
+
+        await super.syncOnStartup();
+
+        // `listFolders()` will subscribe to new user-added addressbooks and calendars
 
         // ActiveSync doesn't have streaming notifications, instead it
         // provides the Ping operation which will tell us when a pingable
@@ -190,7 +197,9 @@ export class ActiveSyncAccount extends ExchangeMailAccount {
     }
     let response = await fetch(this.url, options);
     if (response.ok) {
-      let versions = (response.headers.get("MS-ASProtocolVersions") || "").split(",");
+      let supported = response.headers.get("MS-ASProtocolVersions");
+      assert(supported, gt`The server did not answer with the ActiveSync versions that it supports. Please check the server URL.`);
+      let versions = supported.split(",");
       if (versions.includes("16.1")) {
         this.protocolVersion = "16.1";
         this.setStorageItem("protocolVersion", this.protocolVersion);
@@ -204,7 +213,7 @@ export class ActiveSyncAccount extends ExchangeMailAccount {
         this.setStorageItem("protocolVersion", this.protocolVersion);
         return;
       }
-      throw new Error(`ActiveSync version(s) ${response.headers.get("MS-ASProtocolVersions")} not supported`);
+      throw new Error(`ActiveSync version(s) ${supported} not supported`);
     }
     if (response.status == 401) {
       const repeat = async () => {
@@ -571,6 +580,7 @@ export class ActiveSyncAccount extends ExchangeMailAccount {
     try {
       this.listening = true;
       let lastAttempt = 0;
+      let reconnectThrottle = new Throttle(1, 10);
       while (this.pingsMRU.hasItems) {
         try {
           lastAttempt = Date.now();
@@ -610,12 +620,13 @@ export class ActiveSyncAccount extends ExchangeMailAccount {
             throw new ActiveSyncError("Ping", response.Status, this);
           }
         } catch (ex) {
-          if (Date.now() - lastAttempt < 10 * 1000) {
+          if (Date.now() - lastAttempt < 10 * 1000 && !isTransientError(ex)) {
             // Failed right away: give up, to avoid hammering the server
             throw ex;
           }
           // The connection was up for a while, e.g. a network interruption
-          // after a long poll: retry
+          // after a long poll, or the network isn't back yet, e.g. a late VPN: retry
+          await reconnectThrottle.throttle();
         }
       }
     } catch (ex) {

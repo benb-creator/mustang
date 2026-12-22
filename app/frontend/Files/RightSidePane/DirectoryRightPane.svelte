@@ -2,6 +2,10 @@
   <Rename file={dir} />
 
   <ActionToolbar file={dir} />
+
+  <hbox class="topics">
+    <LinkedTopics target={dir} />
+  </hbox>
 </vbox>
 
 <FileSelector bind:this={fileSelector} />
@@ -10,6 +14,7 @@
   import { Directory } from "../../../logic/Files/Directory";
   import Rename from "./Rename.svelte";
   import ActionToolbar from "./ActionToolbar.svelte";
+  import LinkedTopics from "../../Topic/Picker/LinkedTopics.svelte";
   import FileSelector from "../../Mail/Composer/Attachments/FileSelector.svelte";
   import { t } from "../../../l10n/l10n";
 
@@ -17,15 +22,16 @@
 
   let fileSelector: FileSelector;
   async function addFile() {
-    let fileBlob = await fileSelector.selectFile();
-    if (!fileBlob) {
+    let fileBlobs = await fileSelector.selectFiles();
+    if (!fileBlobs?.length) {
       console.log("no file selected");
       return;
     }
-    console.log("Selected attachment file", fileBlob);
-    let ourFile = dir.newFile(fileBlob.name);
-    ourFile.fromBrowserFile(fileBlob);
-    await dir.addFile(ourFile);
+    for (let fileBlob of fileBlobs) {
+      let ourFile = dir.newFile(fileBlob.name);
+      ourFile.fromBrowserFile(fileBlob);
+      await dir.addFile(ourFile);
+    }
   }
   async function newFolder() {
     let newFolder = dir.newDirectory($t`New Folder`);
@@ -39,6 +45,9 @@
     align-items: stretch;
     margin-block: 40px;
     margin-inline: 20px;
+  }
+  .topics {
+    margin-block-start: 12px;
   }
   .name {
     font-size: 120%;

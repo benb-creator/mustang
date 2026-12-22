@@ -4,7 +4,7 @@ import { getDatabase } from "./SQLDatabase";
 import type { EMail } from "../EMail";
 import { Folder, SpecialFolder } from "../Folder";
 import { appGlobal } from "../../app";
-import { backgroundError } from "../../../frontend/Util/error";
+import { dataError } from "../../util/error";
 import { assert } from "../../util/util";
 import { ArrayColl, MapColl } from "svelte-collections";
 import sql, { type Query } from "../../../../lib/rs-sqlite";
@@ -13,7 +13,7 @@ import { gt } from "../../../l10n/l10n";
 export class SQLSearchEMail extends SearchEMail {
   /** Start a database search based on the critera set on this object */
   async startSearch(limit?: number): Promise<ArrayColl<EMail>> {
-    let parseError = backgroundError;
+    let parseError = dataError;
     if (this.folder && this.account) {
       assert(this.account == this.folder.account, "Folder and account need to match");
     }
@@ -30,12 +30,14 @@ export class SQLSearchEMail extends SearchEMail {
         : null;
 
     // Search matching emails directly in the SQL database
+    // The person with `JOIN`, not `LEFT JOIN`, so that SQLite can start with the person,
+    // using `index_emailPerson_emailAddress_lower`, instead of going through all emails
     let query = sql`
       SELECT
         email.id as id, folderID
       FROM email
       $${accountIDs ? sql` LEFT JOIN folder ON (email.folderID = folder.id) ` : sql``}
-      $${this.includesPerson ? sql` LEFT JOIN emailPersonRel ON (email.id = emailPersonRel.emailID) LEFT JOIN emailPerson ON (emailPersonRel.emailPersonID = emailPerson.id) ` : sql``}
+      $${this.includesPerson ? sql` JOIN emailPersonRel ON (email.id = emailPersonRel.emailID) JOIN emailPerson ON (emailPersonRel.emailPersonID = emailPerson.id) ` : sql``}
       $${this.hasAttachment === true || this.hasAttachment === false ? sql` LEFT JOIN emailAttachment ON (email.id = emailAttachment.emailID) ` : sql``}
       $${this.tags?.hasItems ? sql` LEFT JOIN emailTag ON (email.id = emailTag.emailID) ` : sql``}
       WHERE 1=1
@@ -62,6 +64,10 @@ export class SQLSearchEMail extends SearchEMail {
       `;
     //console.log("query string", queryString(query));
     let rows = await (await getDatabase()).all(query) as any;
+    let emails = new ArrayColl<EMail>();
+    if (!rows.length) {
+      return emails;
+    }
 
     // Find existing email obj in `folder.messages`,
     // or create new temporary `EMail` objects for the results
@@ -90,7 +96,7 @@ export class SQLSearchEMail extends SearchEMail {
       this.account?.inbox ??
       appGlobal.emailAccounts.first?.inbox;
     assert(randomFolder, gt`Please set up a mail account first`);
-    let emails = new ArrayColl<EMail>();
+    let newEmails: EMail[] = [];
     for (let row of rows) {
       let folder = findFolder(row.folderID);
       let existing = folder?.messages.find(msg => msg.dbID == row.id);
@@ -99,14 +105,12 @@ export class SQLSearchEMail extends SearchEMail {
         continue;
       }
       let email = (folder ?? randomFolder).newEMail();
-      try {
-        await SQLEMail.read(row.id, email); // TODO: Get metadata with query above first, then the email contents?
-        // Do *not* add this temp `email` object to `folder.messages`
-      } catch (ex) {
-        parseError(ex);
-      }
+      email.dbID = row.id;
+      newEmails.push(email);
+      // Do *not* add this temp `email` object to `folder.messages`
       emails.add(email);
     }
+    await SQLEMail.readMultiple(newEmails, parseError);
     return emails;
   }
 }

@@ -1,6 +1,6 @@
 import JPCWebSocket from '../../lib/jpc-ws';
 import { production } from '../../app/logic/build';
-import { Database } from "@radically-straightforward/sqlite"; // formerly @leafac/sqlite
+import { Database, type Query } from "@radically-straightforward/sqlite"; // formerly @leafac/sqlite
 import Zip from "adm-zip";
 import { createType1Message, decodeType2Message, createType3Message } from "../../desktop/backend/ntlm"; // TODO move to lib/?
 import path from "node:path";
@@ -106,11 +106,11 @@ function createType3MessageFromType2Message(WWWAuthenticate, username, password)
   return createType3Message(decodeType2Message(WWWAuthenticate), username, password);
 }
 
-async function readFile(path: string): Promise<ArrayBufferLike> {
+async function readFile(path: string): Promise<Uint8Array> {
   let fileHandle = await fsPromises.open(path, "r");
-  let { buffer } = await fileHandle.readFile();
+  let contents = await fileHandle.readFile();
   await fileHandle.close();
-  return buffer;
+  return new Uint8Array(contents.buffer, contents.byteOffset, contents.length);
 }
 async function writeFile(path: string, permissions: number, contents: Uint8Array): Promise<void> {
   await fsPromises.rm(path, { force: true });
@@ -156,7 +156,9 @@ async function kyCreate(defaultOptions) {
           // let json = await resultKy.json();
           return await kyFetch[resultType]();
         } catch (ex) {
-          throw new HTTPFetchError(ex);
+          let error = new HTTPFetchError(ex);
+          error.responseBody = await ex.response?.text().catch(() => undefined);
+          throw error;
         }
       } else {
         return kyFetch;
@@ -174,6 +176,10 @@ export class HTTPFetchError extends Error {
   httpStatusText: string;
   httpMethod: string;
   hostname: string;
+  /** `Retry-After`, in seconds, when the server rate-limited us */
+  retryAfterSeconds: number;
+  /** The body of the server's error response, e.g. its error message as JSON */
+  responseBody: string;
 
   constructor(ex: Error) {
     super(ex?.message ?? ex + "");
@@ -188,6 +194,7 @@ export class HTTPFetchError extends Error {
       this.httpStatusText = response.statusText;
       this.httpMethod = request.method;
       this.hostname = new URL(this.url).hostname;
+      this.retryAfterSeconds = parseInt(response.headers.get("Retry-After")) || undefined;
       this.message = `HTTP ${this.httpMethod} <${this.url}>${this.redirectedURL ? ` redirected to <${this.redirectedURL}>` : ''} failed with ${this.httpCode} ${this.httpStatusText}`;
     } else if (cause) {
       this.code = cause.code;
@@ -333,10 +340,19 @@ async function createIMAPFlowConnection(...args): ImapFlow {
 }
 
 function getSQLiteDatabase(filename: string, options: any, buffer?: Uint8Array): Database {
-  if (buffer) {
-    return new Database(Buffer.from(buffer), options);
-  }
-  return new Database(filename, options);
+  let safeOptions = { readonly: !!options?.readonly }; // `nativeBinding` in it would `require()` any file as native code
+  let db = new Database(buffer ? Buffer.from(buffer) : filename, safeOptions);
+  // Lets the frontend run several statements with one call over JPC,
+  // each with its values as bound parameters.
+  // Not as a subclass of `Database`: JPC would then miss the functions of `Database`,
+  // because its parent class has the same name.
+  return Object.assign(db, {
+    runMultiple(queries: Query[]) {
+      for (let query of queries) {
+        db.run(query);
+      }
+    },
+  });
 }
 
 async function sendMailNodemailer(transport, mail) {
@@ -400,7 +416,7 @@ function maximizeMainWindow() {
   throw new Error("Not supported");
 }
 
-function addEventListenerWebContents(webContentsID: number, webviewEvent: string, eventHandler: (event: Event) => void) {
+function addEventListenerWebContents(webContentsID: number, webviewEvent: string, eventHandler: (event: Event) => Promise<void> | void, errorCallback: (ex: Error) => Promise<void> | void) {
   throw new Error("Not supported");
 }
 

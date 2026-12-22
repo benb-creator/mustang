@@ -16,13 +16,13 @@
     <vbox class="objective font-small">
       {$t`Request meeting`}
     </vbox>
-    <vbox class="time font-large">
+    <vbox class="time value font-large">
       {getDateString(time)}
     </vbox>
-    <vbox class="time font-large">
+    <vbox class="time value font-large">
       {getTimeString(time)}
     </vbox>
-    <vbox class="duration font-small">
+    <vbox class="duration value font-small">
       {getDurationString(bookMe.duration * 60000)}
     </vbox>
   </vbox>
@@ -43,7 +43,7 @@
   import Button from "../../../Shared/Button.svelte";
   import SendIcon from "lucide-svelte/icons/send";
   import BackIcon from "lucide-svelte/icons/chevron-left";
-  import { getDateString, getDurationString, getTimeString } from "../../../Util/date";
+  import { getDateString, getDurationString, getTimeString } from "../../../../logic/util/date";
   import { t } from "../../../../l10n/l10n";
   import RoundButton from "../../../Shared/RoundButton.svelte";
 

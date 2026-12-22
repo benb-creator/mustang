@@ -1,10 +1,10 @@
 import { expect, test, describe } from "vitest";
 import { PrivateKeyInfo, RSAPrivateKey, RSAPublicKey, DigestInfo, Null, OctetString, ContentInfo, SignedData, EnvelopedData, AuthEnvelopedData, GCMParameters, Certificate, Oid, UTCTime, Attributes, SMIMECapabilities } from "../../../../../logic/Mail/Encryption/SMIME/SMIMEASN1";
 import { decryptAuthEnveloped } from "../../../../../logic/Mail/Encryption/SMIME/SMIMEDecrypt";
-import { kOurCapabilities } from "../../../../../logic/Mail/Encryption/SMIME/SMIMESend";
+import { SMIMESend, kOurCapabilities } from "../../../../../logic/Mail/Encryption/SMIME/SMIMESend";
 import { BlockType, padFF, padRandom, encrypt, decrypt, unpadPKCS } from "../../../../../logic/Mail/Encryption/SMIME/SMIMERSAES";
 import { verifySignedData } from "../../../../../logic/Mail/Encryption/SMIME/SMIMEVerify";
-import type { SMIMEPublicKey } from "../../../../../logic/Mail/Encryption/SMIME/SMIMEPublicKey";
+import { SMIMEPublicKey } from "../../../../../logic/Mail/Encryption/SMIME/SMIMEPublicKey";
 import { appGlobal } from "../../../../../logic/app";
 import { berToDER } from "../../../../../../lib/asn1/ber";
 import { base64ToBytes } from "../../../../../../lib/asn1/decoders/pem";
@@ -268,9 +268,8 @@ A3wcgtodjMMasKVm9sOX9Ja48mkCD8sA5L1PfFLbWa2x1VUEEGgMGxrugKYvwiROWMyLUkcAAAAAAAAA
 `;
 
 describe("Opaque-signed and streaming BER messages (Outlook style)", () => {
-  function signerModulusTail(): string {
-    let cert = Certificate.decodePEM(kSignerCert, { label: "CERTIFICATE" });
-    return RSAPublicKey.decode(cert.tbsCertificate.publicKey.subjectPublicKey.data).n.toString(16).slice(-16);
+  async function signerKeyID(): Promise<string> {
+    return (await SMIMEPublicKey.importPublicKey(kSignerCert)).id;
   }
 
   async function readOpaque(base64: string): Promise<{ content: Uint8Array, signer: SMIMEPublicKey | null }> {
@@ -301,24 +300,30 @@ describe("Opaque-signed and streaming BER messages (Outlook style)", () => {
   test("reads and verifies an opaque-signed message (DER)", async () => {
     let { content, signer } = await readOpaque(kOpaqueSignedDER);
     expect(new TextDecoder().decode(content)).toBe(kOpaqueContent);
-    expect(signer?.id).toBe(signerModulusTail());
+    expect(signer?.id).toBe(await signerKeyID());
   });
 
   test("reads and verifies an opaque-signed message (streaming BER)", async () => {
     let { content, signer } = await readOpaque(kOpaqueSignedStreaming);
     expect(new TextDecoder().decode(content)).toBe(kOpaqueContent);
-    expect(signer?.id).toBe(signerModulusTail());
+    expect(signer?.id).toBe(await signerKeyID());
   });
 
   test("verifies a signature without signed attributes", async () => {
     let { signer } = await readOpaque(kOpaqueSignedNoAttrs);
-    expect(signer?.id).toBe(signerModulusTail());
+    expect(signer?.id).toBe(await signerKeyID());
   });
 
   test("rejects a signature over other content", async () => {
     let signedData = SignedData.decodeFromBase64(kOpaqueSignedStreaming, { berToDER: true });
     let tampered = new TextEncoder().encode(kOpaqueContent.replace("Hello", "Evil!"));
     expect(await verifySignedData(signedData, tampered)).toBeNull();
+  });
+
+  test("a digest algorithm that we don't know leaves the message unsigned, without an error", async () => {
+    let signedData = SignedData.decodeFromBase64(kOpaqueSignedStreaming, { berToDER: true });
+    signedData.content.signerInfos[0].digestAlgorithm.algorithm = [1, 2, 840, 113549, 2, 5]; // MD5, which WebCrypto doesn't have
+    expect(await verifySignedData(signedData, new TextEncoder().encode(kOpaqueContent))).toBeNull();
   });
 
   test("decrypts a streaming BER encrypted message (chunked encryptedContent)", async () => {
@@ -361,11 +366,17 @@ describe("Signed attributes", () => {
     // strongest that we both have. The ciphers first, because that is the
     // decision that we most need to steer, and the authenticating ones before
     // the rest. No SHA-1, and no `parameters` on any of them.
+    // The post-quantum KEMs before RSA, composite ML-KEM before pure ML-KEM.
+    // The post-quantum signatures before RSA, composite ML-DSA before pure ML-DSA.
     expect(capabilities.map(capability => capability.capabilityID)).toEqual([
       "aes256gcm", "aes192gcm", "aes128gcm",
       "aes256cbc", "aes192cbc", "aes128cbc",
+      ...Array(18).fill(expect.stringMatching(/^MLDSA(44|65|87)-/)),
+      "mlDsa87", "mlDsa65", "mlDsa44",
       "sha512WithRSAEncryption", "sha384WithRSAEncryption", "sha256WithRSAEncryption",
       "sha512", "sha384", "sha256",
+      ...Array(12).fill(expect.stringMatching(/^MLKEM(768|1024)-.*-SHA3-256$/)),
+      "mlKem1024", "mlKem768", "mlKem512",
       "rsaEncryption",
     ]);
     expect(capabilities.every(capability => capability.parameters === undefined)).toBe(true);
@@ -470,5 +481,46 @@ describe("AES-GCM (authenticated-enveloped-data)", () => {
     let key = symmetricKey(content);
     content.authEncryptedContentInfo.encryptedContent[0] ^= 0xFF;
     await expect(decryptAuthEnveloped(content, key)).rejects.toThrow();
+  });
+});
+
+describe("Content to sign or encrypt", () => {
+  // A text-only mail, as nodemailer creates it
+  const mime = [
+    `From: a@example.com`,
+    `Subject: =?UTF-8?Q?Gr=C3=BC=C3=9Fe?=`,
+    `Content-Transfer-Encoding: quoted-printable`,
+    `MIME-Version: 1.0`,
+    `Content-Type: text/plain;`,
+    ` charset=utf-8`,
+    ``,
+    `Gr=C3=BC=C3=9Fe`,
+    ``,
+  ].join("\r\n");
+
+  test("keeps all Content-* headers with the body, e.g. the transfer encoding", async () => {
+    let { content } = await SMIMESend.splitOffContent(mime);
+    expect(content).toBe([
+      `Content-Transfer-Encoding: quoted-printable`,
+      `Content-Type: text/plain;`,
+      ` charset=utf-8`,
+      ``,
+      `Gr=C3=BC=C3=9Fe`,
+      ``,
+    ].join("\r\n"));
+  });
+
+  test("leaves the other headers for the outer message", async () => {
+    let { otherHeaders } = await SMIMESend.splitOffContent(mime);
+    expect(otherHeaders).toEqual([
+      `From: a@example.com`,
+      `Subject: =?UTF-8?Q?Gr=C3=BC=C3=9Fe?=`,
+      `MIME-Version: 1.0`,
+    ]);
+  });
+
+  test("adds a Content-Type, if the message has none", async () => {
+    let { content } = await SMIMESend.splitOffContent("Subject: Hi\r\nContent-Transfer-Encoding: 7bit\r\n\r\nHello\r\n");
+    expect(content).toBe("Content-Type: text/plain\r\nContent-Transfer-Encoding: 7bit\r\n\r\nHello\r\n");
   });
 });

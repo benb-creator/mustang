@@ -1,9 +1,10 @@
 <vbox flex class="header">
   <Stack>
     <hbox class="title-background" style="--header-color: {newCalendar.color}" />
-    <hbox class="window-title-bar">
+    <hbox class="window-title-bar window-drag">
+      <SecondaryWindowButtons />
       <hbox class="buttons">
-        {#if !isFullWindow}
+        {#if !isFullWindow && appWindow.isMainWindow}
           <RoundButton
             label={$t`Expand dialog size to full window`}
             icon={ExpandDialogIcon}
@@ -71,11 +72,21 @@
       </hbox>
       <hbox flex class="spacer" />
       <hbox class="buttons">
-        {#if isFullWindow}
+        {#if isFullWindow && appWindow.isMainWindow}
           <RoundButton
             label={$t`Shrink dialog to sidebar`}
             icon={ShrinkDialogIcon}
             onClick={onShrink}
+            classes="plain"
+            border={false}
+            iconSize="16px"
+            />
+        {/if}
+        {#if isFullWindow && !appGlobal.isMobile && appWindow.isMainWindow}
+          <RoundButton
+            label={$t`Open in a separate window`}
+            icon={PopOutIcon}
+            onClick={onPopOut}
             classes="plain"
             border={false}
             iconSize="16px"
@@ -143,12 +154,14 @@
 </vbox>
 
 <script lang="ts">
-  import { type Event, RecurrenceCase } from "../../../logic/Calendar/Event";
+  import { type CalEvent, RecurrenceCase } from "../../../logic/Calendar/Event";
   import { Calendar } from "../../../logic/Calendar/Calendar";
   import { Account } from "../../../logic/Abstract/Account";
   import { CalendarEventMustangApp, calendarMustangApp } from "../CalendarMustangApp";
   import { selectedEvent, selectedCalendar } from "../selected";
   import { openApp, selectedApp, goBack } from "../../AppsBar/selectedApp";
+  import { AppWindow } from "../../MainWindow/AppWindow";
+  import SecondaryWindowButtons from "../../MainWindow/SecondaryWindowButtons.svelte";
   import { appGlobal } from "../../../logic/app";
   import Stack from "../../Shared/Stack.svelte";
   import AccountDropDown from "../../Shared/AccountDropDown.svelte";
@@ -164,11 +177,13 @@
   import SendIcon from "lucide-svelte/icons/send";
   import CloseIcon from "lucide-svelte/icons/x";
   import RevertIcon from "lucide-svelte/icons/undo-2";
+  import PopOutIcon from "lucide-svelte/icons/square-arrow-out-up-right";
   import { catchErrors } from "../../Util/error";
   import { t } from "../../../l10n/l10n";
 
-  export let event: Event;
+  export let event: CalEvent;
 
+  const appWindow = AppWindow.current();
   let newCalendar = event.calendar; // Don't listen to $event #730
   $: hasMinimalProps = event && $event.title && $event.startTime && $event.endTime &&
       event.startTime.getTime() <= event.endTime.getTime();
@@ -187,7 +202,7 @@
 
   $: updateEvent(event) // #730
   let prevEventID = event.id;
-  function updateEvent(event: Event) {
+  function updateEvent(event: CalEvent) {
     if (event.id == prevEventID) {
       return;
     }
@@ -215,10 +230,7 @@
   function onCancel() {
     event.cancelEditing();
     event.parentEvent?.cancelEditing(); // master, when recurrence was changed
-    if (event.isNew && $selectedEvent == event) {
-      $selectedEvent = null;
-    }
-    onClose();
+    onClose(true);
   }
 
   async function onSave() {
@@ -227,7 +239,7 @@
     onClose();
   }
 
-  async function saveEvent(event: Event) {
+  async function saveEvent(event: CalEvent) {
     if (event.calendar != newCalendar && event.calendar && newCalendar) {
       // `moveToCalendar()` does the save and delete as well
       event = await event.moveToCalendar(newCalendar);
@@ -282,8 +294,7 @@
       event.parentEvent?.cancelEditing();
       await event.deleteIt();
     }
-    $selectedEvent = null;
-    onClose();
+    onClose(true);
   }
 
   async function onDeleteAll() {
@@ -292,16 +303,14 @@
     }
     let master = event.parentEvent;
     await master.deleteIt();
-    $selectedEvent = null;
-    onClose();
+    onClose(true);
   }
 
   async function onDeleteRemainder() {
     event.cancelEditing();
     event.parentEvent.cancelEditing();
     await event.truncateRecurrence();
-    $selectedEvent = null;
-    onClose();
+    onClose(true);
   }
 
   function onChangeCalendar(aCalendar: Account) {
@@ -315,18 +324,35 @@
   }
 
   function onShrink() {
-    onClose();
+    // Only moves the dialog into the sidebar, where the user keeps editing
+    calendarMustangApp.closeEvent(event);
+    goBack();
   }
 
-  function onClose() {
+  /** Moves the dialog into its own window, where the user keeps editing */
+  async function onPopOut() {
+    await calendarMustangApp.showEventInNewWindow(event);
+    calendarMustangApp.closeEvent(event);
+    goBack();
+    $selectedEvent = null; // or the sidebar would show the editor, too
+  }
+
+  /** @param deselect The user is done with the event, so drop it from the sidebar as
+   * well. Not for `onSave()`, which leaves it there as display-only. */
+  function onClose(deselect = false) {
     event.finishEditing();
-    let me = calendarMustangApp.subApps.find(app => app instanceof CalendarEventMustangApp && app.windowParams.event == event);
-    calendarMustangApp.subApps.remove(me);
+    if (!appWindow.isMainWindow) {
+      appWindow.close();
+      return;
+    }
+    calendarMustangApp.closeEvent(event);
+    if (deselect || !isFullWindow) {
+      // Make sidebar disappear, see CalendarApp.svelte.
+      // Clears our `event` prop, so this must come after the last use of it. #1365
+      $selectedEvent = null;
+    }
     if (isFullWindow) {
       goBack();
-    } else {
-      // Make sidebar disappear, see CalendarApp.svelte
-      $selectedEvent = null;
     }
   }
   // </copied>

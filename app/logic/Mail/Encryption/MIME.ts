@@ -1,5 +1,6 @@
 import { sanitize } from "../../../../lib/util/sanitizeDatatypes";
 import { assert } from "../../util/util";
+import PostalMIME, { type HeaderLine } from "postal-mime";
 
 /**
  * Parse parameters from MIME header values
@@ -105,6 +106,15 @@ function indexOfBytes(haystack: Uint8Array, needle: Uint8Array, from: number): n
   return -1;
 }
 
+export async function splitMIMEHeaders(mime: string): Promise<{ headers: HeaderLine[], body: string }> {
+  let pos = mime.indexOf(kLineBreak + kLineBreak);
+  let headerBlock = pos >= 0 ? mime.slice(0, pos) : mime;
+  let body = pos >= 0 ? mime.slice(pos + 4) : "";
+  let { headerLines } = await PostalMIME.parse(headerBlock);
+  let headers = headerLines.map(header => ({ key: header.key, line: header.line.replaceAll("\n", kLineBreak) }));
+  return { headers, body };
+}
+
 export function toCRLF(content: string): string {
   if (/[^\r]\n|\r[^\n]/.test(content)) { // bare \n or \r
     return content
@@ -115,3 +125,35 @@ export function toCRLF(content: string): string {
     return content;
   }
 }
+
+/** Like `toCRLF()`, but byte-wise, so that 8-bit content in UTF-8 or any other charset survives */
+export function toCRLFBytes(content: Uint8Array): Uint8Array {
+  let bareLineBreaks = 0;
+  for (let i = 0; i < content.length; i++) {
+    if ((content[i] == 0x0A && content[i - 1] != 0x0D) ||
+        (content[i] == 0x0D && content[i + 1] != 0x0A)) {
+      bareLineBreaks++;
+    }
+  }
+  if (!bareLineBreaks) {
+    return content;
+  }
+  let result = new Uint8Array(content.length + bareLineBreaks);
+  let pos = 0;
+  for (let i = 0; i < content.length; i++) {
+    if (content[i] == 0x0A && content[i - 1] != 0x0D) {
+      result[pos++] = 0x0D;
+    }
+    result[pos++] = content[i];
+    if (content[i] == 0x0D && content[i + 1] != 0x0A) {
+      result[pos++] = 0x0A;
+    }
+  }
+  return result;
+}
+
+export function newBoundary(): string {
+  return "----" + crypto.randomUUID().replace(/-/g, "");
+}
+
+export const kLineBreak = "\r\n";

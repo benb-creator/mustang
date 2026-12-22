@@ -6,9 +6,9 @@
       <div class="message">{$t`Checking...`}</div>
     {:then}
       {#if license.isSoonExpiring}
-        <div>{$t`Your license expires in ${license.daysLeft} days, on ${getDateString(license.expiresOn)}`}</div>
+        <div class="value">{$t`Your license expires in ${license.daysLeft} days, on ${getDateString(license.expiresOn)}`}</div>
       {:else if license.isExpired}
-        <div>{$t`Your license has expired on ${getDateString(license.expiresOn)}`}</div>
+        <div class="value">{$t`Your license has expired on ${getDateString(license.expiresOn)}`}</div>
       {:else if license.valid && !wasValid}
         <HaveLicense bind:license paidJustNow />
       {:else if license.valid}
@@ -48,7 +48,7 @@
   import SetupMail from "../../../Setup/Mail/SetupMail.svelte";
   import ErrorMessageInline from "../../../Shared/ErrorMessageInline.svelte";
   import Button from "../../../Shared/Button.svelte";
-  import { getDateString } from "../../../Util/date";
+  import { getDateString } from "../../../../logic/util/date";
   import { t } from "../../../../l10n/l10n";
   import { onDestroy } from "svelte";
 

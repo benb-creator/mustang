@@ -1,4 +1,5 @@
 import { ExchangeEMail, type EMailFlag, EMailFlagPidTag, EMailFlagTimePidTag, type IconIndex, IconIndexPidTag } from "../EWS/ExchangeEMail";
+import { msgIDWithoutBrackets } from "../EMail";
 import type { OWAFolder } from "./OWAFolder";
 import { SpecialFolder } from "../Folder";
 import { DeleteStrategy } from "../MailAccount";
@@ -11,7 +12,8 @@ import { owaDownloadMsgsRequest } from "./Request/OWAFolderRequests";
 import { owaGetEventsRequest } from "../../Calendar/OWA/Request/OWAEventRequests";
 import { PersonUID, findOrCreatePersonUID, kDummyPerson } from "../../Abstract/PersonUID";
 import { InvitationMessage } from "../../Calendar/Invitation/InvitationStatus";
-import { base64ToUint8Array, assert, ensureArray } from "../../util/util";
+import { assert, ensureArray } from "../../util/util";
+import { base64ToUint8Array } from "../../util/blob";
 import { sanitize } from "../../../../lib/util/sanitizeDatatypes";
 import type { ArrayColl } from "svelte-collections";
 
@@ -38,14 +40,14 @@ export class OWAEMail extends ExchangeEMail {
 
   fromJSON(json: Record<string, any>) {
     this.itemID = sanitize.nonemptystring(json.ItemId.Id);
-    this.id = sanitize.nonemptystring(json.InternetMessageId, "");
+    this.id = msgIDWithoutBrackets(json.InternetMessageId) ?? "";
     this.subject = sanitize.nonemptystring(json.Subject, "");
     this.size = sanitize.integer(json.Size, null);
     this.sent = sanitize.date(json.DateTimeSent, new Date());
     this.received = sanitize.date(json.DateTimeReceived, new Date());
     this.setFlags(json);
-    this.inReplyTo = sanitize.nonemptystring(json.InReplyTo, null);
-    this.references = sanitize.nonemptystring(json.References, null)?.split(" ");
+    this.inReplyTo = msgIDWithoutBrackets(json.InReplyTo);
+    this.references = sanitize.nonemptystring(json.References, null)?.split(" ").map(id => msgIDWithoutBrackets(id));
     /*if ("ReplyTo" in json) {
       this.replyTo = findOrCreatePersonUID(
         sanitize.emailAddress(json.ReplyTo.Mailbox.EmailAddress, null),
@@ -88,7 +90,15 @@ export class OWAEMail extends ExchangeEMail {
       SuppressReadReceipts: true,
     });
     request.addField("Message", "IsRead", read, "message:IsRead");
-    await this.folder.account.callOWA(request);
+    try {
+      await this.folder.account.callOWA(request);
+    } catch (ex) {
+      if (ex.type == "ErrorItemNotFound") { // it is gone on the server
+        await this.deleteMessageLocally();
+        return;
+      }
+      throw ex;
+    }
     await super.markRead(read);
   }
 
@@ -165,6 +175,9 @@ export class OWAEMail extends ExchangeEMail {
       let request = new OWADeleteItemRequest(this.itemID, {
         DeleteType: hardDelete ? "HardDelete" : "MoveToDeletedItems",
         SuppressReadReceipts: true,
+        // Otherwise server refuses to delete calendar and tasks, and they can be any mail
+        SendMeetingCancellations: "SendToNone",
+        AffectedTaskOccurrences: "AllOccurrences",
       });
       await this.folder.account.callOWA(request);
     } finally {

@@ -6,11 +6,13 @@ import { ChatMessage } from "../../Chat/ChatMessage";
 import { ChatPersonUID } from "../../Chat/ChatPersonUID";
 import { SQLChatMessage } from "../../Chat/SQL/SQLChatMessage";
 import { SQLEMail } from "../SQL/SQLEMail";
+import { FileOrDirectory } from "../../Files/FileOrDirectory";
 import { getFilesDir } from "../../util/backend-wrapper";
 import { appGlobal } from "../../app";
 import { PromiseAllDone } from "../../util/flow/PromiseAllDone";
 import { sanitize } from "../../../../lib/util/sanitizeDatatypes";
-import { fileExtensionForMIMEType, NotReached } from "../../util/util";
+import { NotReached } from "../../util/util";
+import { fileExtensionForMIMEType } from "../../Files/FileType/MIMETypes";
 
 let filesDir: string = null;
 
@@ -30,7 +32,9 @@ export class RawFilesAttachment implements MailContentStorage {
       // knows that the message is not complete on disk.
       await saves.wait();
     } finally {
-      await this.messageFinished(message);
+      if (message.dbID) {
+        await this.messageFinished(message);
+      } // else: deleted while we were writing
     }
   }
 
@@ -40,7 +44,10 @@ export class RawFilesAttachment implements MailContentStorage {
       return;
     }
     attachment.filepathLocal = await this.writeFile(attachment, message);
-    // Save the local file path in the message DB
+    // The OS opens the file by its name on disk, which `sanitize.filename()` changed:
+    // the sender's `invoice.b#at` became `invoice-1.bat` here
+    await attachment.checkExecutable();
+    // Save the local file path, and the check on it, in the message DB
     if (message instanceof EMail) {
       await SQLEMail.saveAttachmentFilename(message, attachment);
     } else if (message instanceof ChatMessage) {
@@ -89,6 +96,7 @@ export class RawFilesAttachment implements MailContentStorage {
     let array = await appGlobal.remoteApp.readFile(attachment.filepathLocal);
     let file = new File([array], attachment.filename, { type: attachment.mimeType });
     attachment.content = file;
+    await attachment.checkExecutable();
     return true;
   }
 
@@ -106,6 +114,7 @@ export class RawFilesAttachment implements MailContentStorage {
 
   static async rmdirWithFiles(dir: string) {
     try {
+      await appGlobal.remoteApp.fs.chmod(dir, 0o700); // `messageFinished()` made it read-only
       let files = await appGlobal.remoteApp.fs.readdir(dir);
       for (let file of files) {
         await appGlobal.remoteApp.fs.rm(dir + "/" + file);
@@ -123,16 +132,22 @@ export class RawFilesAttachment implements MailContentStorage {
     let fileparts = attachment.filename.split(".");
     let ext = fileparts.length > 1 ? fileparts.pop() : fileExtensionForMIMEType(attachment.mimeType);
     let filename = fileparts.join(".").substring(0, 40) + "-" + id + "." + ext;
-    return `${dir}/${sanitize.filename(filename, "unknownAttachment")}`;
+    let filepath = `${dir}/${sanitize.filename(filename, "unknownAttachment")}`;
+    await FileOrDirectory.assertInFolder(filepath, dir);
+    return filepath;
   }
 
   async getDirPath(message: MessageWithAttachments): Promise<string> {
     filesDir ??= await getFilesDir();
     if (message instanceof EMail) {
-      return `${filesDir}/files/email/${sanitize.filename(message.from?.emailAddress?.replace("@", "-").substring(0, 30), "unknownPerson")}/${message.dbID}-${sanitize.filename(message.baseSubject.substring(0, 30), "unknownSubject")}`;
+      let dir = `${filesDir}/files/email/${sanitize.filename(message.from?.emailAddress?.replace("@", "-").substring(0, 30), "unknownPerson")}/${message.dbID}-${sanitize.filename(message.baseSubject.substring(0, 30), "unknownSubject")}`;
+      await FileOrDirectory.assertInFolder(dir, `${filesDir}/files/email`); // Sender and subject come from the mail
+      return dir;
     } else if (message instanceof ChatMessage) {
       let chatID = (message.contact instanceof ChatPersonUID ? message.contact : message.from).chatID;
-      return `${filesDir}/files/chat/${sanitize.filename(chatID?.replace("@", "-").substring(0, 30), "unknownPerson")}/${message.dbID}`;
+      let dir = `${filesDir}/files/chat/${sanitize.filename(chatID?.replace("@", "-").substring(0, 30), "unknownPerson")}/${message.dbID}`;
+      await FileOrDirectory.assertInFolder(dir, `${filesDir}/files/chat`); // The chat ID comes from the server
+      return dir;
     } else {
       throw new NotReached();
     }

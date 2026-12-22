@@ -1,9 +1,10 @@
-<vbox class="message-header"
+<vbox class="message-header window-drag"
   class:outgoing={$message.outgoing}
   on:swipeleft={onPreviousMessage}
   on:swiperight={onNextMessage}
   >
   <hbox>
+    <SecondaryWindowButtons />
     {#if $message.contact instanceof Person && $message.contact.picture}
       <PersonPicture person={$message.contact} />
     {/if}
@@ -38,6 +39,7 @@
             </TagSelector>
           </hbox>
         {/if}
+        <LinkedTopics target={message} />
       </hbox>
     </vbox>
   </hbox>
@@ -99,16 +101,18 @@
   import RecipientsList from "./RecipientsList.svelte";
   import Recipient from "./Recipient.svelte";
   import PersonPicture from "../../Contacts/Person/PersonPicture.svelte";
+  import SecondaryWindowButtons from "../../MainWindow/SecondaryWindowButtons.svelte";
   import DisplayModeSwitcher from "./DisplayModeSwitcher.svelte";
   import TagSelector from "../../Shared/Tag/TagSelector.svelte";
+  import LinkedTopics from "../../Topic/Picker/LinkedTopics.svelte";
   import EncryptionButtons from "./EncryptionButtons.svelte";
   import EncryptionDetails from "./EncryptionDetails.svelte";
   import ErrorMessageInline from "../../Shared/ErrorMessageInline.svelte";
   import RoundButton from "../../Shared/RoundButton.svelte";
   import RemoveIcon from "lucide-svelte/icons/x";
   import { getLocalStorage } from "../../Util/LocalStorage";
-  import { catchErrors, backgroundError } from "../../Util/error";
-  import { getDateTimeString } from "../../Util/date";
+  import { catchErrors, minorError } from "../../Util/error";
+  import { getDateTimeString } from "../../../logic/util/date";
   import { getDateTimeLocale, t } from "../../../l10n/l10n";
   import { onDestroy } from "svelte";
 
@@ -118,7 +122,7 @@
 
   let readDelaySetting = getLocalStorage("mail.read.after", 0); // 0 = Immediately; -1 = Manually; 1 to 20 = delay in seconds
   $: readDelay = $readDelaySetting.value;
-  $: catchErrors(() => markMessageAsRead(message, readDelay), backgroundError);
+  $: catchErrors(() => markMessageAsRead(message, readDelay), minorError);
   let readTimeout: NodeJS.Timeout;
   function markMessageAsRead(message: EMail, readDelay: number) {
     if (message.isRead) {
@@ -176,6 +180,10 @@
     padding: 12px 20px 2px 20px;
     box-shadow: 0px -1px 5px 0px rgba(0, 0, 0, 8%);
     z-index: 1;
+  }
+  .message-header :global(.avatar) {
+    margin-inline-end: 10px;
+    margin-block-end: 6px;
   }
   .top-right {
     align-items: end;

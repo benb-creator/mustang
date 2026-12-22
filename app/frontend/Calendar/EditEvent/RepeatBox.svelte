@@ -77,17 +77,17 @@
 -->
 
 <script lang="ts">
-  import type { Event } from "../../../logic/Calendar/Event";
+  import type { CalEvent } from "../../../logic/Calendar/Event";
   import { Frequency } from "../../../logic/Calendar/RecurrenceRule";
   import SectionTitle from './SectionTitle.svelte';
   import RadioGroup, { type RadioOption } from "./RadioGroup.svelte";
   import RoundButton from '../../Shared/RoundButton.svelte';
   import { catchErrors } from "../../Util/error";
-  import { kAllWeekdays, weekdayLabel } from "../../Util/date";
+  import { kAllWeekdays, weekdayLabel } from "../../../logic/util/date";
   import { arrayRemove, assert } from '../../../logic/util/util';
   import { getDateTimeLocale, t, plural } from "../../../l10n/l10n";
 
-  export let event: Event;
+  export let event: CalEvent;
 
   $: master = $event.parentEvent ?? event;
   $: frequency = $master.recurrenceRule?.frequency ?? Frequency.None;

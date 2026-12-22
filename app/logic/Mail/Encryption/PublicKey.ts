@@ -73,8 +73,7 @@ export class PublicKey extends Observable {
     return this.id.substring(0, 4).toUpperCase();
   }
 
-  /** Formats fingerprint as batches of 4 uppercase chars, separated by spaces.
-   * Replace the space at position 25 with a newline. */
+  /** Formats fingerprint as batches of 4 uppercase chars, separated by spaces. */
   get fingerprintDisplay(): string {
     const batchLength = 4;
     let batches: string[] = [];
@@ -97,6 +96,24 @@ export class PublicKey extends Observable {
   keyFilename(filenamePrefix: string, fileExt: string): string {
     // A key that has no certificate yet has no user ID
     return [filenamePrefix, this.userIDs.first, this.name].filter(part => part).join("-") + "." + fileExt;
+  }
+
+  isForEMailAddress(emailAddress: string): boolean {
+    let address = emailAddress?.toLowerCase();
+    return !!address && this.userIDs.some(userID => userID.toLowerCase() == address);
+  }
+
+  usableForEncryption(): boolean {
+    return true;
+  }
+
+  usableForSigning(): boolean {
+    return true;
+  }
+
+  /** Which of the keys of a person we encrypt to: the highest. E.g. post-quantum keys before the others. */
+  get encryptionPreference(): number {
+    return 0;
   }
 
   get sortOrder(): number {

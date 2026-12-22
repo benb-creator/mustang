@@ -1,6 +1,6 @@
 <select
   on:change={event => adaptAllDays(event.target.value)}
-  bind:value={durationInSeconds}><!-- `on:change` must be before `bind:value` in the code, to get the value before the `Event.duration` setter adapts it -->
+  bind:value={durationInSeconds}><!-- `on:change` must be before `bind:value` in the code, to get the value before the `CalEvent.duration` setter adapts it -->
   {#if allDay}
     <option value={1 * k1HourS}>{$plural(1, { one: 'hour', other: 'hours' })}</option>
     {#each kDayOptions as day}
@@ -42,7 +42,7 @@
 </script>
 
 <script lang="ts" context="module">
-  import { k1DayS, k1HourS, k1MinuteS } from "../../Util/date";
+  import { k1DayS, k1HourS, k1MinuteS } from "../../../logic/util/date";
 
   const kMinOptions = [10, 15, 20, 30, 45];
   const kHourOptions = [1, 1.5, 2, 4];

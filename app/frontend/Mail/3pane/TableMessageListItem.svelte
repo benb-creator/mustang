@@ -14,6 +14,7 @@
     <ImportantIcon size={16} class="important" />
   {:else}
     <hbox class="unread-dot button" class:unread={!$message.isRead}>
+      {#key message} <!-- Rebuild per mail, otherwise the spinner from the previous mail stays. -->
       <Button
         icon={CircleIcon}
         iconSize="7px"
@@ -22,6 +23,7 @@
         onClick={toggleRead}
         plain
         />
+      {/key}
     </hbox>
   {/if}
 </hbox>
@@ -45,10 +47,11 @@
   <hbox flex />
   <hbox class="tags" class:tagged={$tags.hasItems}>
     {#if $tags.hasItems}
-      <TagSelector tags={$tags} object={message} canAdd={false} />
+      <TagSelector tags={$tags} object={message} canAdd={false} compact />
     {/if}
   </hbox>
   <hbox class="star button" class:starred={$message.isStarred}>
+    {#key message}
     <Button
       icon={StarIcon}
       iconSize="16px"
@@ -57,6 +60,7 @@
       onClick={toggleStar}
       plain
       />
+    {/key}
   </hbox>
 </hbox>
 <hbox class="date"
@@ -76,6 +80,7 @@
       plain
       />
   </hbox>
+  {#key message}
   <hbox class="spam button">
     <Button
       icon={$message.isSpam ? NotSpamIcon : SpamIcon}
@@ -97,6 +102,7 @@
       plain
       />
   </hbox>
+  {/key}
 </hbox>
 
 <ContextMenu bind:this={contextMenu}>
@@ -133,7 +139,7 @@
   import SpamIcon from "lucide-svelte/icons/shield-x";
   import NotSpamIcon from "lucide-svelte/icons/shield-off";
   import FolderActionsIcon from "lucide-svelte/icons/folder-dot";
-  import { getDateTimeString } from "../../Util/date";
+  import { getDateTimeString } from "../../../logic/util/date";
   import { catchErrors } from "../../Util/error";
   import { ArrayColl } from "svelte-collections";
   import { t } from "../../../l10n/l10n";
@@ -198,7 +204,7 @@
     justify-content: start;
     min-width: 8em;
     font-size: 12px !important;
-    font-family: Helvetica, Arial, sans-serif;
+    font-family: Helvetica, Arial, Constr-Klingon, sans-serif;
     height: 19px; /* make up for smaller font size, minus padding (below), when selected */
     max-height: 19px;
     padding-block-start: 2px; /* vertical center */
@@ -323,11 +329,6 @@
   }
   .unread-dot.unread :global(svg) {
     fill: green;
-  }
-  .tags :global(.tag) {
-    margin: 0 2px;
-    min-height: unset;
-    border: none;
   }
   /* </copied> */
 </style>

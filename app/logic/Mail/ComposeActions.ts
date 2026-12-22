@@ -3,16 +3,19 @@ import { SpecialFolder } from "./Folder";
 import { Attachment, ContentDisposition } from "../Abstract/Attachment";
 import { PersonUID, findOrCreatePersonUID } from "../Abstract/PersonUID";
 import { MailIdentity, findIdentityForEMailAddress } from "./MailIdentity";
+import { MailBody } from "./MailBody";
 import { SendEncrypted } from "./Encryption/SendEncrypted";
 import { ExtraData } from "./ExtraData";
 import { appName, appVersion, siteRoot } from "../build";
 import { gLicense } from "../util/License";
-import { getLocalStorage } from "../../frontend/Util/LocalStorage";
 import { importAutoCryptKeys } from "./Encryption/PGP/AutoCrypt";
+import { getMyKeyByFingerprint } from "./Encryption/KeyUtils";
 import { fileExtensionForMIMEType } from "../Files/FileType/MIMETypes";
-import { backgroundError } from "../../frontend/Util/error";
+import { escapeAttr, escapeHTML } from "../Files/FileType/htmlHelper";
+import { minorError } from "../util/error";
 import { sanitize } from "../../../lib/util/sanitizeDatatypes";
-import { UserError, assert, dataURLToBlob, type URLString, ensureArray } from "../util/util";
+import { UserError, assert, type URLString, ensureArray, getUserPreference } from "../util/util";
+import { dataURLToBlob } from "../util/blob";
 import { getDateTimeLocale, gt } from "../../l10n/l10n";
 import { ArrayColl, type Collection } from "svelte-collections";
 
@@ -21,6 +24,8 @@ import { ArrayColl, type Collection } from "svelte-collections";
  * or are higher-level functions not inherently about the email object. */
 export class ComposeActions {
   readonly email: EMail;
+  /** Whether the composer still has to add our signature, the `<footer class="signature">` */
+  needsFooter = false;
 
   constructor(email: EMail) {
     this.email = email;
@@ -46,7 +51,6 @@ export class ComposeActions {
     let original = this.email;
     let account = original.folder.account;
     let reply = account.newEMailFrom();
-    reply.compose.generateMessageID();
 
     let findFrom = new ArrayColl<PersonUID>();
     if (original.from?.emailAddress) {
@@ -58,6 +62,7 @@ export class ComposeActions {
     let from = MailIdentity.findIdentity(findFrom, account);
     reply.identity = from.identity;
     reply.from = from.personUID;
+    reply.compose.generateMessageID();
 
     reply.folder = original.folder?.specialFolder == SpecialFolder.Normal
       ? original.folder
@@ -78,13 +83,20 @@ export class ComposeActions {
     reply.references = original.references?.slice() ?? [];
     reply.references.push(original.messageID);
     reply.mustEncrypt = original.wasEncrypted;
+    reply.system = original.system;
     importAutoCryptKeys(original)
       .catch(original.folder.account.errorCallback);
 
-    let quoteSetting = getLocalStorage("mail.send.quote", "below").value;
-    let quote = `<p class="quote-header">${this.quotePrefixLine()}</p>
-    <blockquote cite="mid:${original.id}">
-      ${original.html}
+    let quoteSetting = getUserPreference("mail.send.quote", "below");
+    let originalHTML = original.html;
+    if (getUserPreference("mail.send.quote.stripSignatures", true)) {
+      let originalBody = new MailBody(originalHTML);
+      originalBody.removeSignatures();
+      originalHTML = originalBody.html;
+    }
+    let quote = `<p class="quote-header">${escapeHTML(this.quotePrefixLine())}</p>
+    <blockquote cite="mid:${escapeAttr(original.id ?? "")}">
+      ${originalHTML}
     </blockquote>`;
     reply.html = quoteSetting == "none" ? `<p></p>` :
       quoteSetting == "below" ? `<p></p>
@@ -126,7 +138,7 @@ export class ComposeActions {
   }
 
   async forward(): Promise<EMail> {
-    let setting = getLocalStorage("mail.send.forward", "inline").value;
+    let setting = getUserPreference("mail.send.forward", "inline");
     if (setting == "attachment") {
       return await this.forwardAsAttachment();
     } else {
@@ -138,6 +150,7 @@ export class ComposeActions {
     let forward = this.email.folder.account.newEMailFrom();
     forward.subject = "Fwd: " + this.email.subject; // Do *not* localize "Fwd: "
     forward.mustEncrypt = this.email.wasEncrypted;
+    forward.system = this.email.system;
     let sendData = new SendData();
     sendData.forwarded = this.email;
     forward.extraData.set(SendData.extraDataName, sendData);
@@ -154,7 +167,7 @@ export class ComposeActions {
     <p class="forward-header">
       <div>
         <span class="field">From:</span> <span class="value">
-          ${this.email.from?.name ?? this.email.from.emailAddress}${this.email.from?.name != this.email.from?.emailAddress ? ' <' + this.email.from.emailAddress + '>' : ''}
+          ${escapeHTML(this.email.from?.name ?? this.email.from.emailAddress ?? "")}${this.email.from?.name != this.email.from?.emailAddress ? escapeHTML(' <' + this.email.from.emailAddress + '>') : ''}
         </span>
       </div>
       <div>
@@ -164,7 +177,7 @@ export class ComposeActions {
       </div>
       <div>
         <span class="field">Subject:</span> <span class="value">
-          ${this.email.subject ?? ""}
+          ${escapeHTML(this.email.subject ?? "")}
         </span>
       </div>
     </p>
@@ -190,8 +203,11 @@ export class ComposeActions {
   async redirect(): Promise<EMail> {
     await this.email.loadAttachments();
     let redirect = this.email.folder.account.newEMailFrom();
+    redirect.compose.needsFooter = false;
     redirect.replyTo = this.email.from;
     redirect.subject = this.email.subject;
+    redirect.mustEncrypt = this.email.wasEncrypted;
+    redirect.system = this.email.system;
     redirect.html = this.email.html;
     redirect.attachments.addAll(this.email.attachments.map(a => a.cloneTo(redirect)));
     return redirect;
@@ -200,12 +216,22 @@ export class ComposeActions {
   async editAsNew(): Promise<EMail> {
     await this.email.loadAttachments();
     let clone = this.email.folder.account.newEMailFrom();
+    clone.compose.needsFooter = false;
     clone.to.addAll(this.email.to);
     clone.cc.addAll(this.email.cc);
     clone.subject = this.email.subject;
+    clone.mustEncrypt = this.email.wasEncrypted;
+    clone.system = this.email.system;
     clone.html = this.email.html;
     clone.attachments.addAll(this.email.attachments.map(a => a.cloneTo(clone)));
     return clone;
+  }
+
+  async editDraft(): Promise<void> {
+    await this.email.loadMIME();
+    this.email.mustEncrypt = this.email.wasEncrypted;
+    // The draft is signed by the key that the user (or the app) chose before saving
+    this.email.signPrivateKey ??= getMyKeyByFingerprint(this.email.signedPublicKeyFingerprint);
   }
 
   async convertInlineAttachmentsURLs() {
@@ -268,11 +294,11 @@ export class ComposeActions {
   populateFromMailtoURL(mailtoURL: URLString) {
     let urlObj = new URL(mailtoURL);
     let args = new URLSearchParams(urlObj.search);
-    let tos = ensureArray(urlObj.pathname.split(","));
+    let tos = ensureArray(urlObj.pathname.split(",")).filter(to => to);
     for (let to of tos) {
       this.email.to.add(findOrCreatePersonUID(sanitize.emailAddress(to), null));
     }
-    let ccs = ensureArray(args.get("cc")?.split(","));
+    let ccs = ensureArray(args.get("cc")?.split(",")).filter(cc => cc);
     for (let cc of ccs) {
       this.email.cc.add(findOrCreatePersonUID(sanitize.emailAddress(cc), null));
     }
@@ -300,10 +326,43 @@ export class ComposeActions {
   }
 
   /**
+   * For a new mail, reply or forward, when the composer opens it.
+   * @param body In the editor
+   * @returns false, if nothing changed
+   */
+  addSignature(identity: MailIdentity, body: MailBody): boolean {
+    if (!this.needsFooter) {
+      return false;
+    }
+    this.needsFooter = false;
+    return body.setOwnSignature(identity.signatureHTML);
+  }
+
+  /** Adds our signature to a mail that skips the composer, e.g. the quick reply from a notification */
+  addSignatureWithoutComposer() {
+    let body = new MailBody(this.email.html);
+    body.setOwnSignature(this.email.identity?.signatureHTML, false);
+    this.email.html = body.html;
+  }
+
+  /**
+   * The user changed the From identity: Swaps our signature.
+   * If the previous identity has none, adds the signature of the new identity.
+   * @param body In the editor
+   * @returns false, if nothing changed
+   */
+  changeSignature(previous: MailIdentity, identity: MailIdentity, body: MailBody): boolean {
+    if (!body.ownSignature && previous.signatureHTML) { // The user removed it, or it's e.g. a redirect
+      return false;
+    }
+    return body.setOwnSignature(identity.signatureHTML);
+  }
+
+  /**
    * Sets up the email for sending, with all the headers, signature etc.
    *
    * - Insert inline images
-   * - Add footer signature
+   * - Sanitize
    * - Encrypt
    * - Send
    * - Mark the message that we replied to or forwarded
@@ -324,14 +383,14 @@ export class ComposeActions {
     let account = fromIdentity.account;
 
     await this.convertInlineAttachmentsURLs();
-    let sig = fromIdentity.signatureHTML;
-    if (!gLicense?.license) {
-      this.email.html += `<p></p><footer class="signature" style="color: #777777">Sent by © <a href="https://parula.app" style="color: #20AE9E; text-decoration: none"><strong><em>Parula</em></strong></a></footer>`;
-    }
-    if (sig) {
-      this.email.html += `<footer class="signature">${sig}</footer>`;
-    }
+    const kSentByHTML = `<p style="color: #777777">Sent by © <a href="https://parula.app" style="color: #20AE9E; text-decoration: none"><strong><em>Parula</em></strong></a></p>`;
+    // Sanitized, so that we send no http: images, e.g. in signatures,
+    // because they trigger warnings at all recipients. Images go inline.
+    let body = new MailBody(this.email.html);
+    body.prepareForSending(gLicense?.license ? null : kSentByHTML);
+    this.email.html = body.html;
     this.email.regenerateTextFromHTML();
+    this.email.mime = undefined; // else the protocol uploads the MIME of the last draft save, or of the draft that we opened
     this.email.headers.set("User-Agent", (appName == "Mustang" ? "" : `Mustang/${appVersion} `) + `${appName}/${appVersion}`);
 
     if (fromIdentity.isCatchAll) {
@@ -371,11 +430,11 @@ export class ComposeActions {
     this.email.folder = previousFolder;
     let sendData = this.email.extraData.get(SendData.extraDataName) as SendData;
     sendData?.replyTo?.markReplied()
-      .catch(backgroundError);
+      .catch(minorError);
     sendData?.forwarded?.markForwarded()
-      .catch(backgroundError);
+      .catch(minorError);
     this.deleteDrafts(previousDrafts)
-      .catch(backgroundError);
+      .catch(minorError);
   }
 
   async saveAsDraft(): Promise<void> {
@@ -390,10 +449,11 @@ export class ComposeActions {
     let previousDrafts = this.getDrafts();
 
     this.email.isDraft = true;
-    // TODO encrypt
-    assert(!this.email.shouldEncrypt, "TODO encrypt drafts");
+    this.email.regenerateTextFromHTML();
+    this.email.mime = undefined; // else the protocol uploads the MIME of the last save, or of the draft that we opened
+    let draft = this.email.shouldEncrypt ? await SendEncrypted.encryptDraft(this.email) : this.email;
 
-    await draftFolder.addMessage(this.email);
+    await draftFolder.addMessage(draft);
 
     await this.deleteDrafts(previousDrafts);
   }

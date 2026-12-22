@@ -24,15 +24,16 @@
         <ImportantIcon size={16} class="important" />
       {/if}
     </hbox>
-    <hbox class="contact font-small">{contactName}</hbox>
+    <span class="contact font-small">{contactName}</span>
     <hbox flex />
     {#if $tags.hasItems}
       <hbox class="tags">
-        <TagSelector tags={$tags} object={message} canAdd={false} />
+        <TagSelector tags={$tags} object={message} canAdd={false} compact />
       </hbox>
     {/if}
     <hbox class="date font-smallest">{getDateTimeString($message.sent)}</hbox>
     <hbox class="unread-dot button" class:unread={!$message.isRead}>
+      {#key message} <!-- Rebuild per mail, otherwise the spinner from the previous mail stays. -->
       <Button
         icon={CircleIcon}
         iconSize="7px"
@@ -41,6 +42,7 @@
         onClick={toggleRead}
         plain
         />
+      {/key}
     </hbox>
     <!--
     <hbox class="buttons hover">
@@ -84,6 +86,7 @@
       </hbox>
     {/if}
     <hbox class="star button" class:starred={$message.isStarred}>
+      {#key message}
       <Button
         icon={StarIcon}
         iconSize="16px"
@@ -92,6 +95,7 @@
         onClick={toggleStar}
         plain
         />
+      {/key}
     </hbox>
     <hbox class="attachments">
       {#if $message.hasVisibleAttachments}
@@ -132,7 +136,7 @@
   import AttachmentIcon from "lucide-svelte/icons/paperclip";
   import FolderActionsIcon from "lucide-svelte/icons/folder-dot";
   import { isMobile } from "../../../logic/build";
-  import { getDateTimeString } from "../../Util/date";
+  import { getDateTimeString } from "../../../logic/util/date";
   import { catchErrors } from "../../Util/error";
   import { ArrayColl } from "svelte-collections";
   import { t } from "../../../l10n/l10n";
@@ -206,6 +210,9 @@
   }
   .contact {
     font-weight: 500;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .subject,
   .date {
@@ -219,7 +226,7 @@
   .date {
     min-width: 8em;
     justify-content: end;
-    font-family: Helvetica, Arial, sans-serif;
+    font-family: Helvetica, Arial, Constr-Klingon, sans-serif;
     padding-top: 2px; /** HACK Fix vertical alignment */
   }
   .subject {
@@ -328,11 +335,6 @@
   }
   .unread-dot.unread :global(svg) {
     fill: green;
-  }
-  .tags :global(.tag) {
-    margin: 0 2px;
-    min-height: unset;
-    border: none;
   }
   /* </copied> */
   .tags {

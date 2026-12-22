@@ -1,4 +1,5 @@
 import { ExchangeEMail, EMailFlag, EMailFlagPidTag, EMailFlagTimePidTag, IconIndex, IconIndexPidTag } from "./ExchangeEMail";
+import { msgIDWithoutBrackets } from "../EMail";
 import { type EWSFolder, getEWSItem } from "./EWSFolder";
 import { SpecialFolder } from "../Folder";
 import { DeleteStrategy } from "../MailAccount";
@@ -10,7 +11,8 @@ import { EWSUpdateItemRequest } from "./Request/EWSUpdateItemRequest";
 import { PersonUID, findOrCreatePersonUID, kDummyPerson } from "../../Abstract/PersonUID";
 import { InvitationMessage } from "../../Calendar/Invitation/InvitationStatus";
 import { sanitize } from "../../../../lib/util/sanitizeDatatypes";
-import { base64ToUint8Array, assert, ensureArray } from "../../util/util";
+import { assert, ensureArray } from "../../util/util";
+import { base64ToUint8Array } from "../../util/blob";
 import type { ArrayColl } from "svelte-collections";
 
 const ExchangeScheduling: Record<string, number> = {
@@ -57,14 +59,14 @@ export class EWSEMail extends ExchangeEMail {
 
   fromXML(xmljs: Record<string, any>) {
     this.itemID = sanitize.nonemptystring(xmljs.ItemId.Id);
-    this.id = sanitize.nonemptystring(xmljs.InternetMessageId, "");
+    this.id = msgIDWithoutBrackets(xmljs.InternetMessageId) ?? "";
     this.subject = sanitize.nonemptystring(xmljs.Subject, "");
     this.size = sanitize.integer(xmljs.Size, null);
     this.sent = sanitize.date(xmljs.DateTimeSent, new Date());
     this.received = sanitize.date(xmljs.DateTimeReceived, new Date());
     this.setFlags(xmljs);
-    this.inReplyTo = sanitize.nonemptystring(xmljs.InReplyTo, null);
-    this.references = sanitize.nonemptystring(xmljs.References, null)?.split(" ");
+    this.inReplyTo = msgIDWithoutBrackets(xmljs.InReplyTo);
+    this.references = sanitize.nonemptystring(xmljs.References, null)?.split(" ").map(id => msgIDWithoutBrackets(id));
     if ("ReplyTo" in xmljs) {
       this.replyTo = findOrCreatePersonUID(
         getEmailAddressOrX400(xmljs.ReplyTo.Mailbox.EmailAddress),
@@ -138,7 +140,15 @@ export class EWSEMail extends ExchangeEMail {
       SuppressReadReceipts: true,
     });
     request.addField("Message", "IsRead", read, "message:IsRead");
-    await this.folder.account.callEWS(request);
+    try {
+      await this.folder.account.callEWS(request);
+    } catch (ex) {
+      if (ex.type == "ErrorItemNotFound") { // it is gone on the server
+        await this.deleteMessageLocally();
+        return;
+      }
+      throw ex;
+    }
     await super.markRead(read);
   }
 
@@ -159,6 +169,11 @@ export class EWSEMail extends ExchangeEMail {
   }
 
   async markSpam(spam = true) {
+    if (!spam && this.folder.specialFolder != SpecialFolder.Spam) {
+      // For Office365, "is Junk" == "is in Junk folder", so it attempts to move
+      await super.markSpam(spam);
+      return;
+    }
     let request = {
       m$MarkAsJunk: {
         IsJunk: spam,
@@ -216,6 +231,9 @@ export class EWSEMail extends ExchangeEMail {
       let request = new EWSDeleteItemRequest(this.itemID, {
         DeleteType: hardDelete ? "HardDelete" : "MoveToDeletedItems",
         SuppressReadReceipts: true,
+        // Otherwise server refuses to delete calendar and tasks, and they can be any mail
+        SendMeetingCancellations: "SendToNone",
+        AffectedTaskOccurrences: "AllOccurrences",
       });
       await this.folder.account.callEWS(request);
     } finally {

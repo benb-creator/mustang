@@ -14,9 +14,10 @@ import { type Account, getAllAccounts, setMainAccounts } from './Abstract/Accoun
 import { getComputerOn } from './util/backend-wrapper';
 import JPCWebSocket from '../../lib/jpc-ws';
 import { production, webMail } from './build';
-import { retryOnTransientError } from './util/netUtil';
-import { catchErrors, logError, showError } from '../frontend/Util/error';
+import { isTransientError, retryOnTransientError } from './util/netUtil';
+import { catchErrors, logErrorToServer, showError } from './util/error';
 import { assert, sleep } from './util/util';
+import { k1MinuteMS } from './util/date';
 
 // Set before anything reads it. Not in `app.ts` to break import cycle.
 appGlobal.me = new Person();
@@ -24,6 +25,16 @@ appGlobal.me = new Person();
 /** Read JPC secret from frontent URL hash `jpcSecret=password`.
  * Before svelte-navigator `<Router>` mounts and rewrites `location.hash` */
 let jpcSecretFromURL = new URLSearchParams(location.hash.slice(1)).get("jpcSecret");
+// Remove it, so that iframes and error log reports cannot read it
+if (jpcSecretFromURL) {
+  try {
+    history.replaceState(null, "", location.pathname + location.search);
+  } catch (ex) {
+    console.error(ex);
+  }
+  // The dev server reloads the page, e.g. after it bundled new dependencies
+  import.meta.hot?.on("vite:beforeFullReload", () => history.replaceState(null, "", "#jpcSecret=" + jpcSecretFromURL));
+}
 
 /**
  * Desktop: frontend URL hash `jpcSecret=password`
@@ -116,12 +127,24 @@ export function checkWakeUp(): void {
     wasSleeping = computerOn.isSleeping;
   }));
   window.addEventListener("online", checkAccounts); // network is back up
+  setInterval(loginUnreachableAccounts, 5 * k1MinuteMS);
+}
+
+/** There is no `online` event when the network was up, but DNS, VPN or the server were not yet */
+function loginUnreachableAccounts(): void {
+  for (let account of getAllAccounts()) {
+    if (!account.isLoggedIn && account.wantLoggedIn && !account.isDependentAccount &&
+        isTransientError(account.errors.last)) { // not e.g. a wrong password
+      account.loginAndStartup(false)
+        .catch(account.errorCallback);
+    }
+  }
 }
 
 /** On wake up */
 function checkAccounts(): void {
   for (let account of getAllAccounts()) {
-    if (!account.isLoggedIn && account.loginOnStartup && !account.isDependentAccount) {
+    if (!account.isLoggedIn && account.wantLoggedIn && !account.isDependentAccount) {
       // VPN tunnel needs several seconds after the computer network woke up
       retryOnTransientError(() => account.loginAndStartup(false), 2, 4)
         .catch(account.errorCallback);
@@ -148,7 +171,7 @@ function errorWithAccountName(account: Account, errorCallback: (ex: Error) => vo
 function backgroundErrorInAccount(ex: Error, account: Account) {
   account.errors.add(ex);
   addAccountName(ex, account);
-  logError(ex);
+  logErrorToServer(ex);
 }
 
 /** The account name is shown to the user, but must not end up in `ex.message`:

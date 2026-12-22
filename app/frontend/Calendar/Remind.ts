@@ -1,12 +1,12 @@
-import type { Event } from "../../logic/Calendar/Event";
+import type { CalEvent } from "../../logic/Calendar/Event";
 import { openEvent } from "./open";
 import { bringAppToFront } from "../AppsBar/selectedApp";
 import { appGlobal } from "../../logic/app";
 import { SystemNotification, NotificationKinds } from "../Shared/SystemNotification";
 import { getComputerOn } from "../../logic/util/backend-wrapper";
 import { getLocalStorage } from "../Util/LocalStorage";
-import { catchErrors, backgroundError } from "../Util/error";
-import { k1HourMS } from "../Util/date";
+import { catchErrors, minorError } from "../Util/error";
+import { k1HourMS } from "../../logic/util/date";
 import CalendarIcon from '../asset/icon/appBar/calendar.svg?raw';
 import { Debounce } from "../../logic/util/flow/Debounce";
 import { sleep } from "../../logic/util/util";
@@ -21,7 +21,7 @@ const kMaxDelayMS = k1HourMS;
  * Created only once: The condition must not depend on the current time, and
  * creating the collection again while it tells us about a change would
  * make it tell us about the same change again, endlessly. */
-let eventsWithAlarms: Collection<Event>;
+let eventsWithAlarms: Collection<CalEvent>;
 let isListening = false;
 let timeout: NodeJS.Timeout | null = null;
 /** Alarms before this time have already been shown to the user, or happened before app start */
@@ -59,7 +59,7 @@ function waitForNextReminder() {
     return;
   }
   let delayMS = Math.max(Math.min(nextAlarm.getTime() - Date.now(), kMaxDelayMS), 0);
-  timeout = setTimeout(() => catchErrors(showReminder, backgroundError), delayMS);
+  timeout = setTimeout(() => catchErrors(showReminder, minorError), delayMS);
 }
 
 async function showReminder() {
@@ -84,12 +84,12 @@ async function showReminder() {
   }
 }
 
-async function openEventInApp(event: Event) {
+async function openEventInApp(event: CalEvent) {
   try {
     openEvent(event, false);
     bringAppToFront();
   } catch (ex) {
-    backgroundError(ex);
+    minorError(ex);
   }
 }
 
@@ -97,10 +97,10 @@ async function openEventInApp(event: Event) {
 let waitForNextReminderDebounce = new Debounce(1);
 
 /** Watches when an event gets or loses its alarm, and when the alarm time changes */
-class EventsWithAlarmsObserver extends CollectionObserver<Event> {
-  protected unsubscribeEvents = new Map<Event, () => void>();
+class EventsWithAlarmsObserver extends CollectionObserver<CalEvent> {
+  protected unsubscribeEvents = new Map<CalEvent, () => void>();
 
-  added(events: Event[]) {
+  added(events: CalEvent[]) {
     for (let event of events) {
       // The collection tells us only whether the event has an alarm, not when the alarm time changes
       this.unsubscribeEvents.set(event, event.subscribe(() => this.changed()));
@@ -108,7 +108,7 @@ class EventsWithAlarmsObserver extends CollectionObserver<Event> {
     this.changed();
   }
 
-  removed(events: Event[]) {
+  removed(events: CalEvent[]) {
     for (let event of events) {
       this.unsubscribeEvents.get(event)?.();
       this.unsubscribeEvents.delete(event);
@@ -118,7 +118,7 @@ class EventsWithAlarmsObserver extends CollectionObserver<Event> {
 
   protected changed() {
     waitForNextReminderDebounce.debounce(waitForNextReminder)
-      .catch(backgroundError);
+      .catch(minorError);
   }
 }
 let eventsObserver = new EventsWithAlarmsObserver();

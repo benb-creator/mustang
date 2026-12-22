@@ -38,13 +38,13 @@
 
 <script lang="ts">
   import { type TSMLBookMe, type TSMLAction, TSMLBookMeState } from "../../../../logic/Mail/SML/TSML";
-  import { Event } from "../../../../logic/Calendar/Event";
+  import { CalEvent } from "../../../../logic/Calendar/Event";
   import DetailsGrid from "../../DisplayEvent/DetailsGrid.svelte";
   import EventInDayView from "../../DisplayEvent/EventInDayView.svelte";
   import SendIcon from "lucide-svelte/icons/send";
   import CheckIcon from "lucide-svelte/icons/check-check";
   import { assert } from "../../../../logic/util/util";
-  import { getDateString, getDurationString, getTimeString } from "../../../Util/date";
+  import { getDateString, getDurationString, getTimeString } from "../../../../logic/util/date";
   import { t } from "../../../../l10n/l10n";
 
   export let bookMe: TSMLBookMe;
@@ -58,7 +58,7 @@
 
   $: event = getEvent(time);
   function getEvent(time: Date) {
-    let event = new Event();
+    let event = new CalEvent();
     event.startTime = time;
     event.durationMinutes = bookMe.duration;
     event.title = bookMe.name;

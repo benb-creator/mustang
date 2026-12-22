@@ -1,5 +1,6 @@
 import { ExchangeFolder } from "./ExchangeFolder";
 import { MessageFlagsPidTag, IconIndexPidTag } from "./ExchangeEMail";
+import { ConnectionPurpose } from "./ConnectionPurpose";
 import { SpecialFolder } from "../Folder";
 import type { EMail } from "../EMail";
 import { getSharedPersons, ExchangePermission } from "./ExchangePermission";
@@ -9,9 +10,11 @@ import { EWSCreateItemRequest } from "./Request/EWSCreateItemRequest";
 import { EWSItemError } from "./EWSError";
 import type { EMailCollection } from "../Store/EMailCollection";
 import { CreateMIME } from "../SMTP/CreateMIME";
+import { PromiseAllDone } from "../../util/flow/PromiseAllDone";
 import type { PersonUID } from "../../Abstract/PersonUID";
 import { sanitize } from "../../../../lib/util/sanitizeDatatypes";
-import { base64ToUint8Array, blobToBase64, ensureArray } from "../../util/util";
+import { ensureArray } from "../../util/util";
+import { base64ToUint8Array, blobToBase64 } from "../../util/blob";
 import { ArrayColl, type Collection } from "svelte-collections";
 
 export const kMaxCount = 50;
@@ -98,14 +101,14 @@ export class EWSFolder extends ExchangeFolder {
       let result: any = { IncludesLastItemInRange: "false" };
       while (result.IncludesLastItemInRange === "false") {
         try {
-          result = await this.account.callEWS(sync);
+          result = await this.account.callEWS(sync, ConnectionPurpose.Fetch);
         } catch (ex) {
           if (ex.error?.ResponseCode == 'ErrorInvalidSyncStateData') {
             this.syncState = null;
             isNewMail = false;
             await this.storage.saveFolder(this);
             sync.m$SyncFolderItems.m$SyncState = null;
-            result = await this.account.callEWS(sync);
+            result = await this.account.callEWS(sync, ConnectionPurpose.Fetch);
           } else {
             throw ex;
           }
@@ -210,7 +213,7 @@ export class EWSFolder extends ExchangeFolder {
       };
       let result: any = { RootFolder: { IncludesLastItemInRange: "false" } };
       while (result?.RootFolder?.IncludesLastItemInRange === "false") {
-        result = await this.account.callEWS(request);
+        result = await this.account.callEWS(request, ConnectionPurpose.Fetch);
         if (!result?.RootFolder?.Items) {
           // This folder is empty.
           break;
@@ -314,7 +317,7 @@ export class EWSFolder extends ExchangeFolder {
         },
       };
       try {
-        let results = ensureArray(await this.account.callEWS(request));
+        let results = ensureArray(await this.account.callEWS(request, ConnectionPurpose.Fetch));
         for (let result of results) {
           try {
             if (result.ResponseClass == "Error") {
@@ -336,10 +339,11 @@ export class EWSFolder extends ExchangeFolder {
   }
 
   async downloadMessages(emails: Collection<EWSEMail>): Promise<Collection<EWSEMail>> {
+    const kMaxDownloadCount = 10;
     let downloadedEmail = new ArrayColl<EWSEMail>();
     let emailsToDownload = emails.contents;
-    for (let i = 0; i < emailsToDownload.length; i += kMaxCount) {
-      let batch = emailsToDownload.slice(i, i + kMaxCount);
+    for (let i = 0; i < emailsToDownload.length; i += kMaxDownloadCount) {
+      let batch = emailsToDownload.slice(i, i + kMaxDownloadCount);
       batch = batch.filter((email) => !email.downloadRunOnce.running);
       if (!batch.length) {
         continue;
@@ -356,26 +360,29 @@ export class EWSFolder extends ExchangeFolder {
         },
       };
       try {
-        let results = ensureArray(await this.account.callEWS(request));
+        let results = ensureArray(await this.account.callEWS(request, ConnectionPurpose.Fetch));
+        let saving = new PromiseAllDone();
         for (let result of results) {
           try {
             if (result.ResponseClass == "Error") {
               throw new EWSItemError(result, request);
             }
             let email = emailsToDownload.find(email => email.itemID == getEWSItem(result.Items).ItemId.Id);
-            if (email && !email.downloadComplete) {
-              await email.downloadRunOnce.runOnce(async () => {
+            if (email && !email.downloadComplete && !email.downloadRunOnce.running) {
+              // Save the whole batch in parallel. They mostly wait for the DB.
+              saving.add(email.downloadRunOnce.runOnce(async () => {
                 let mimeBase64 = sanitize.nonemptystring(getEWSItem(result.Items).MimeContent.Value);
                 email.mime = base64ToUint8Array(mimeBase64);
                 await email.parseMIME();
                 await email.saveCompleteMessage();
-              });
+              }));
               downloadedEmail.add(email);
             }
           } catch (ex) {
             this.account.errorCallback(ex);
           }
         }
+        await saving.wait();
       } catch (ex) {
         this.account.errorCallback(ex);
       }
@@ -482,6 +489,7 @@ export class EWSFolder extends ExchangeFolder {
       },
     };
     await this.account.callEWS(request);
+    await folder.save();
   }
 
   async createSubFolder(name: string): Promise<EWSFolder> {

@@ -7,6 +7,7 @@ import { SpecialFolder, specialFolderNames } from "../Folder";
 import { appGlobal } from "../../app";
 import { sanitize } from "../../../../lib/util/sanitizeDatatypes";
 import { notifyChangedProperty } from "../../util/Observable";
+import { RunOnce } from "../../util/flow/RunOnce";
 import { assert, capitalizeStart } from "../../util/util";
 import { gt } from "../../../l10n/l10n";
 
@@ -26,11 +27,12 @@ export class POP3Account extends MailAccount {
    * Does not mean we have a standing TCP connection.
    * Compare @see POP3Connection.login() */
   @notifyChangedProperty
-  protected hasLoggedIn = false;
+  protected isPolling = false;
   /** Opened by `login()`, for the first mail check */
   protected loginConnection: POP3Connection | null = null;
   /** High level logging about the commands we issue */
   logCommands = false;
+  protected loginRunOnce = new RunOnce();
 
   constructor() {
     super();
@@ -41,32 +43,29 @@ export class POP3Account extends MailAccount {
    * Does not mean we have a standing TCP connection.
    * Compare @see POP3Connection.login() */
   get isLoggedIn(): boolean {
-    return this.hasLoggedIn;
+    return this.isPolling;
   }
 
   async login(interactive: boolean): Promise<void> {
-    await super.login(interactive);
-    if (!this.dbID) {
-      await this.storage.saveAccount(this);
-    }
-    await this.storage.readFolderHierarchy(this);
-    if (this.authMethod == AuthMethod.OAuth2 && !this.oAuth2?.isLoggedIn) {
-      assert(this.oAuth2, this.name + `: ` + gt`Need OAuth2 configuration`);
-      await this.oAuth2.login(interactive);
-    }
-    this.loginConnection = await this.connect();
-    await this.syncOnStartup();
+    await this.loginRunOnce.runOnce(async () => {
+      await super.login(interactive);
+      if (!this.dbID) {
+        await this.storage.saveAccount(this);
+      }
+      await this.storage.readFolderHierarchy(this);
+      if (this.authMethod == AuthMethod.OAuth2 && !this.oAuth2?.isLoggedIn) {
+        assert(this.oAuth2, this.name + `: ` + gt`Need OAuth2 configuration`);
+        await this.oAuth2.login(interactive);
+      }
+      this.loginConnection = await this.connect();
+    });
   }
 
-  /** Once per login: The app calls this after `login()`, which called it already */
   async syncOnStartup() {
-    if (this.hasLoggedIn) {
-      return;
-    }
     await super.syncOnStartup();
-    this.hasLoggedIn = true;
     this.notifyObservers();
     (this.inbox as POP3Folder).startPolling();
+    this.isPolling = true;
   }
 
   async verifyLogin(): Promise<void> {
@@ -108,24 +107,32 @@ export class POP3Account extends MailAccount {
     return before;
   }
 
+  /** The server has no folders, ours are local, so create them here.
+   * Needs no server, so that the user can write mail even after a failed login. */
+  async readFromDB(): Promise<void> {
+    await this.readDBRunOnce.runOnce(async () => {
+      await this.storage.readFolderHierarchy(this);
+      if (this.rootFolders.hasItems) {
+        return;
+      }
+      for (let specialFolder of [
+        SpecialFolder.Inbox,
+        SpecialFolder.Sent,
+        SpecialFolder.Drafts,
+        SpecialFolder.Trash,
+      ]) {
+        let folder = this.newFolder();
+        folder.name = specialFolderNames[specialFolder]; // localized
+        folder.path = sanitize.filename(capitalizeStart(specialFolder)); // not localized
+        folder.specialFolder = specialFolder;
+        this.rootFolders.add(folder);
+        await folder.save();
+      }
+    });
+  }
+
   async listFolders(): Promise<void> {
-    await this.storage.readFolderHierarchy(this);
-    if (this.rootFolders.hasItems) {
-      return;
-    }
-    for (let specialFolder of [
-      SpecialFolder.Inbox,
-      SpecialFolder.Sent,
-      SpecialFolder.Drafts,
-      SpecialFolder.Trash,
-    ]) {
-      let folder = this.newFolder();
-      folder.name = specialFolderNames[specialFolder]; // localized
-      folder.path = sanitize.filename(capitalizeStart(specialFolder)); // not localized
-      folder.specialFolder = specialFolder;
-      this.rootFolders.add(folder);
-      await folder.save();
-    }
+    await this.readFromDB();
   }
 
   async createToplevelFolder(name: string): Promise<POP3Folder> {
@@ -137,10 +144,11 @@ export class POP3Account extends MailAccount {
   }
 
   async logout(): Promise<void> {
+    this.wantLoggedIn = false;
     for (let folder of this.getAllFolders()) {
       (folder as POP3Folder).stopPolling();
     }
-    this.hasLoggedIn = false;
+    this.isPolling = false;
     await this.loginConnection?.quit();
     this.loginConnection = null;
     await this.oAuth2?.logout();

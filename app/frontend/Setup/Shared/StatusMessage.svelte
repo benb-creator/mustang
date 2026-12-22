@@ -21,7 +21,7 @@
   import Spinner from "../../Shared/Spinner.svelte";
 
   export let message: string = null;
-  export let status: "success" | "processing" | "error" | "warning" | "" = "";
+  export let status: "success" | "processing" | "info" | "error" | "warning" | "" = "";
 </script>
 
 <style>
@@ -39,9 +39,6 @@
   .spinner {
     margin: 4px;
   }
-  .spinner :global(.loader::after) {
-    margin: 8px;
-  }
   .message {
     overflow-wrap: anywhere;
   }
@@ -54,6 +51,10 @@
     background-color: #F0F9F8;
     color: #455468;
     margin-inline-start: 16px;
+  }
+  .info .box {
+    background-color: #F0F9F8;
+    color: #455468;
   }
   .warning .box,
   .error .box {
@@ -68,6 +69,7 @@
   @media (prefers-color-scheme: dark) {
     .success .box,
     .processing .box,
+    .info .box,
     .warning .box,
     .error .box {
       background-color: unset;

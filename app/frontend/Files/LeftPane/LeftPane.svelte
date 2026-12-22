@@ -1,5 +1,5 @@
 <vbox flex class="left-pane">
-  <hbox class="top">
+  <hbox class="top window-drag">
     <vbox class="island">
       <PaneViewSwitcher bind:active={activeTab} />
     </vbox>
@@ -10,16 +10,18 @@
     <RecentList />
   {:else if activeTab == FilesView.Person}
     <PersonsPane bind:listFiles bind:listDirs />
-  {:else if activeTab == FilesView.Project}
-    <!---->
+  {:else if activeTab == FilesView.Topic}
+    <TopicPane bind:listFiles bind:listDirs />
   {:else if activeTab == FilesView.Search}
     <SearchPane bind:listFiles bind:listDirs on:clear={endSearchMode} />
   {:else if activeTab == FilesView.CloudStorage || activeTab == FilesView.Harddrive}
     <FolderPane bind:listFiles bind:listDirs {activeTab} bind:selectedFolder={$selectedFolder} />
   {/if}
+  <GlobalSearchBar />
 </vbox>
 
 <script lang="ts">
+  import GlobalSearchBar from "../../MainWindow/GlobalSearchBar.svelte";
   import { File } from "../../../logic/Files/File";
   import { Directory } from "../../../logic/Files/Directory";
   import { selectedFolder } from "../selected";
@@ -28,6 +30,8 @@
   import SearchPane from "../Search/SearchPane.svelte";
   import RecentList from "./RecentList.svelte";
   import PersonsPane from "./PersonsPane.svelte";
+  import TopicPane from "./TopicPane.svelte";
+  import { hasTopicApp } from "../../Topic/TopicMustangApp";
   import PaneViewSwitcher, { FilesView } from "./PaneViewSwitcher.svelte";
   import { Collection } from 'svelte-collections';
 
@@ -37,6 +41,7 @@
   export let listDirs: Collection<Directory>;
   export let activeTab: FilesView;
 
+  $: if (!$hasTopicApp && activeTab == FilesView.Topic) { activeTab = FilesView.CloudStorage; }
   $: if (!!$globalSearchTerm) openSearchPane();
   function openSearchPane() {
     activeTab = FilesView.Search;
@@ -48,14 +53,18 @@
 
 <style>
   .left-pane {
-    box-shadow: 2px 0px 6px 0px rgba(0, 0, 0, 10%);
+    box-shadow: var(--left-pane-shadow, 2px 0px 6px 0px rgba(0, 0, 0, 10%));
     background-color: var(--leftbar-bg);
     color: var(--leftbar-fg);
     padding-block-end: 16px;
+    margin: var(--pane-margin);
   }
 
   .left-pane :global(.persons) {
     margin-block-start: 8px;
+  }
+  :global(.lookout-window) .left-pane :global(.persons) {
+    margin-block-start: 0;
   }
   .left-pane :global(.account-list) {
     margin-block-start: -4px;
