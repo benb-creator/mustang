@@ -300,6 +300,19 @@ test("Open in app, after the file changed on the server, opens the new version",
   expect(opened.contents).toBe("Version 2, edited elsewhere\n");
 });
 
+test("Open in app, while our old copy on disk is still being deleted, opens the new version", async () => {
+  let { file } = await downloadedFile("replaced.txt");
+  await verify.putFileContents("/replaced.txt", "Version 2, edited elsewhere\n");
+
+  let deleted = file.deleteLocalCache(); // `fromDAV()` doesn't wait for it
+  await file.openOSApp();
+  await deleted;
+  let opened = openedFiles.pop();
+  expect(opened.path).toBeTruthy();
+  expect(opened.path).toBe(file.filepathLocal);
+  expect(opened.contents).toBe("Version 2, edited elsewhere\n");
+});
+
 test("Open in app checks the new contents of a file changed on the server", async () => {
   let root = account.rootDirs.first;
   await verify.putFileContents("/notes.txt", "Just some notes\n");

@@ -223,10 +223,10 @@ export class File extends FileOrDirectory {
     this.clearURL();
     this.contents = null;
     this.executable = undefined;
-    await this.unwatchLocalFile();
     let filepathLocal = this.filepathLocal;
-    this.filepathLocal = null; // the "on disk" marker, @see saveAsLocalFile()
+    this.filepathLocal = null; // the "on disk" marker, @see saveAsLocalFile(). Before any `await`, so that nobody reads the old file.
     if (filepathLocal) {
+      await this.account.localFileWatcher.unwatch(filepathLocal, this.localFileChanged);
       await appGlobal.remoteApp.fs.rm(filepathLocal, { force: true }); // force: The user may have deleted it already
     }
   }
